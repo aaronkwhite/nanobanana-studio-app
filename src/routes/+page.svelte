@@ -1,143 +1,106 @@
-<!-- src/routes/+page.svelte -->
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { browser } from '$app/environment';
-  import { Header, ModeSelector, PromptForm, PromptInput, ImageDropZone, ImageChip, JobList } from '$lib/components';
-  import { Textarea } from '$lib/components/ui';
-  import { jobs } from '$lib/stores/jobs';
-  import { config } from '$lib/stores/config';
-  import { dev } from '$app/environment';
-  import { settings } from '$lib/stores/settings';
-  import { mockMode } from '$lib/utils/mock-mode';
-  import { createMockJobs } from '$lib/utils/mock-data';
-  import { toastError } from '$lib/stores/toasts';
-  import { submitJob } from '$lib/utils/submit';
-  import type { JobMode, UploadedFile, OutputSize, AspectRatio } from '$lib/types';
-  let mode: JobMode = $state('text-to-image');
-  let prompts: string[] = $state([]);
-  let i2iFiles: UploadedFile[] = $state([]);
-  let i2iPrompt: string = $state('');
-  let submitting: boolean = $state(false);
+	import { onMount } from 'svelte';
+	import { fade } from 'svelte/transition';
+	import { app } from '$lib/app/state.svelte';
+	import { inApp } from '$lib/app/backend';
+	import { ms } from '$lib/ui/motion';
+	import { keepFocus } from '$lib/ui/focus';
+	import TopBar from '$lib/screens/TopBar.svelte';
+	import Create from '$lib/screens/Create.svelte';
+	import Board from '$lib/screens/Board.svelte';
+	import Workflows from '$lib/screens/Workflows.svelte';
+	import Settings from '$lib/screens/Settings.svelte';
+	import Large from '$lib/screens/Large.svelte';
+	import NewJob from '$lib/screens/NewJob.svelte';
+	import Message from '$lib/screens/Message.svelte';
 
-  let outputSize: OutputSize = $state('1K');
-  let aspectRatio: AspectRatio = $state('16:9');
-  let temperature: number = $state(1);
+	onMount(() => {
+		app.start().then(() => app.focusPrompt());
+		return keepFocus();
+	});
 
-  let settingsLoaded = false;
-  $effect(() => {
-    const s = $settings;
-    if (!settingsLoaded && s.output_size) {
-      outputSize = s.output_size;
-      aspectRatio = s.aspect_ratio;
-      temperature = s.temperature;
-      settingsLoaded = true;
-    }
-  });
-
-  const itemCount = $derived(mode === 'text-to-image' ? prompts.length : i2iFiles.length);
-
-  onMount(() => {
-    if ($mockMode) {
-      // Load mock data instead of real API calls
-      jobs.loadMocks(createMockJobs());
-    } else {
-      config.load();
-      settings.load();
-      jobs.loadJobs();
-      jobs.startPolling();
-    }
-
-    if (browser) {
-      const stored = localStorage.getItem('nanobanana-mode');
-      if (stored === 'text-to-image' || stored === 'image-to-image') {
-        mode = stored;
-      }
-    }
-
-    return () => jobs.stopPolling();
-  });
-
-  async function handleSubmit() {
-    if (submitting) return;
-    submitting = true;
-
-    try {
-      await submitJob({
-        mode,
-        prompts,
-        i2iPrompt,
-        i2iFiles,
-        output_size: outputSize,
-        aspect_ratio: aspectRatio,
-        temperature,
-      });
-      if (mode === 'text-to-image') {
-        prompts = [];
-      } else {
-        i2iFiles = [];
-        i2iPrompt = '';
-      }
-    } catch (err) {
-      console.error('Failed to submit job:', err);
-      toastError(err, 'Failed to submit job');
-    } finally {
-      submitting = false;
-    }
-  }
-
-  function removeFile(id: string) {
-    i2iFiles = i2iFiles.filter((f) => f.id !== id);
-  }
+	function keys(e: KeyboardEvent) {
+		const typing = (e.target as HTMLElement).matches?.('textarea, input');
+		if (e.metaKey && e.key === 'z' && !e.shiftKey && !typing) {
+			e.preventDefault();
+			app.undo();
+		}
+		/* In the built app these come from the menu bar. */
+		if (!inApp && e.ctrlKey) {
+			const id = { 1: 'create', 2: 'board', 3: 'workflows', ',': 'settings', n: 'new_picture' }[e.key];
+			if (id) app.menu(id);
+		}
+	}
 </script>
 
-<Header />
+<svelte:window onkeydown={keys} />
 
-<main class="px-6 py-6 flex flex-col gap-4">
-  <ModeSelector bind:mode />
-
-  <PromptForm
-    bind:outputSize
-    bind:aspectRatio
-    bind:temperature
-    {itemCount}
-    {submitting}
-    onsubmit={handleSubmit}
-  >
-    {#if mode === 'text-to-image'}
-      <PromptInput bind:prompts onsubmit={handleSubmit} />
-    {:else}
-      <div class="flex flex-col gap-2">
-        <ImageDropZone
-          files={i2iFiles}
-          onfilesadded={(files) => { i2iFiles = [...i2iFiles, ...files]; }}
-        />
-        {#if i2iFiles.length > 0}
-          <div class="flex flex-wrap gap-1.5">
-            {#each i2iFiles as file}
-              <ImageChip {file} onremove={() => removeFile(file.id)} />
-            {/each}
-          </div>
-        {/if}
-        <Textarea
-          bind:value={i2iPrompt}
-          placeholder="Describe the transformation..."
-          autoResize
-        />
-      </div>
-    {/if}
-  </PromptForm>
-
-  <JobList />
-</main>
-
-<!-- Dev tools: mock mode toggle -->
-{#if dev}
-<div class="fixed bottom-4 right-4 z-50">
-  <button
-    onclick={() => { mockMode.toggle(); window.location.reload(); }}
-    class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shadow-lg transition-colors {$mockMode ? 'bg-[var(--accent)] text-[var(--accent-text)]' : 'bg-[var(--surface)] text-[var(--muted)] border border-[var(--border)]'}"
-  >
-    {$mockMode ? 'Mock Mode' : 'Live Mode'}
-  </button>
-</div>
+{#if app.snap}
+	<div class="win" class:native={inApp} inert={!!app.open || app.newJob}>
+		<TopBar />
+		{#key app.screen}
+			<main data-home="[data-prompt], h1" in:fade={{ duration: ms(120) }}>
+				{#if app.screen === 'create'}<Create />
+				{:else if app.screen === 'board'}<Board />
+				{:else if app.screen === 'workflows'}<Workflows />
+				{:else}<Settings />{/if}
+			</main>
+		{/key}
+	</div>
+	{#if app.open}<Large />{/if}
+	{#if app.newJob}<NewJob />{/if}
+	{#if app.dragging}
+		<div class="drop" transition:fade={{ duration: ms(120) }}><p class="glass float">Drop to use as reference</p></div>
+	{/if}
+{:else if app.problem}
+	<div class="stop">
+		<h1>Nana Studio could not start</h1>
+		<p class="copy">{app.problem}</p>
+	</div>
 {/if}
+<Message />
+{#if import.meta.env.DEV}
+	{#await import('$lib/dev/TestBar.svelte') then { default: TestBar }}<TestBar />{/await}
+{/if}
+
+<style>
+	.win {
+		height: 100vh;
+		display: flex;
+		flex-direction: column;
+		background: var(--bg);
+	}
+	/* In the app the bar at the top shows the Mac's own see-through material. */
+	.win.native {
+		background: transparent;
+	}
+	main {
+		flex: 1;
+		min-width: 0;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		background: var(--bg);
+	}
+	.drop {
+		position: fixed;
+		inset: 0;
+		z-index: 70;
+		display: grid;
+		place-items: center;
+		background: rgb(0 0 0 / 0.25);
+	}
+	.drop p {
+		padding: 14px 20px;
+		font-weight: 600;
+		font-size: 15px;
+	}
+	.stop {
+		height: 100vh;
+		display: grid;
+		place-content: center;
+		justify-items: center;
+		gap: 8px;
+		background: var(--bg);
+	}
+</style>

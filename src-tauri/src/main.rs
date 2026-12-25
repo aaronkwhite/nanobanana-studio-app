@@ -2,5 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  app_lib::run();
+    // `nanobanana-studio mcp --agent <id>` is the connector an agent starts. It never opens a window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "mcp") {
+        std::process::exit(app_lib::mcp::connector::run(&args[1..]));
+    }
+    app_lib::run();
 }

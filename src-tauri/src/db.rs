@@ -1,386 +1,278 @@
+//! The one database file. Version 1 is the app before the engine: its tables and rows are left as they are, except
+//! `config`, which the engine still uses. Version 2 adds the engine's own tables.
+
+use std::path::Path;
+
 use rusqlite::{Connection, Result as SqliteResult};
-use std::path::PathBuf;
-use std::sync::Mutex;
-use tauri::AppHandle;
-use tauri::Manager;
 
-pub struct Database {
-    pub conn: Mutex<Connection>,
+pub const FILE: &str = "nanobanana.db";
+
+pub fn open(data_dir: &Path) -> SqliteResult<Connection> {
+    std::fs::create_dir_all(data_dir).ok();
+    let mut conn = Connection::open(data_dir.join(FILE))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // On a Mac only a full sync reaches the disk itself. Without it a power cut could forget that something was sent.
+    // Deleted text is overwritten, so the old copy of the key does not linger in the file.
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;")?;
+    run_migrations(&mut conn)?;
+    Ok(conn)
 }
 
-impl Database {
-    pub fn new(app_data_dir: PathBuf) -> SqliteResult<Self> {
-        std::fs::create_dir_all(&app_data_dir).ok();
-        let db_path = app_data_dir.join("nanobanana.db");
-        let conn = Connection::open(&db_path)?;
-
-        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
-        run_migrations(&conn)?;
-
-        // Crash recovery: if the app was killed mid-download, the job is
-        // stranded in 'downloading'. Reset so the next poll tick can
-        // re-enter download_results via its CAS guard.
-        conn.execute(
-            "UPDATE jobs SET status = 'processing' WHERE status = 'downloading'",
-            [],
-        )?;
-
-        Ok(Self {
-            conn: Mutex::new(conn),
-        })
-    }
-}
-
-/// Schema version ladder. Bump when adding a new migration.
-const LATEST_VERSION: i64 = 1;
-
-/// Runs any pending migrations, gated on PRAGMA user_version.
-///
-/// Existing installs pre-dating the ladder already have v1 tables; the
-/// IF NOT EXISTS guards inside migration 1 make replaying it safe, and
-/// the user_version bump records them as at version 1 going forward.
-pub fn run_migrations(conn: &Connection) -> SqliteResult<()> {
+/// Runs any pending migrations, gated on PRAGMA user_version. Each one commits together with its version number.
+pub fn run_migrations(conn: &mut Connection) -> SqliteResult<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-
-    if current < 1 {
-        migrate_v1(conn)?;
-        conn.execute_batch("PRAGMA user_version = 1")?;
+    for (version, sql) in [(1, V1), (2, V2)] {
+        if current < version {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {version}"))?;
+            tx.commit()?;
+        }
     }
-
-    // Future migrations: gate on `current < N`, bump user_version at the end.
-    // Keep each migration idempotent so a partially-applied upgrade can retry.
-
-    debug_assert_eq!(LATEST_VERSION, 1, "update the ladder when adding migrations");
     Ok(())
 }
 
-fn migrate_v1(conn: &Connection) -> SqliteResult<()> {
-    conn.execute_batch(
-        r#"
-        CREATE TABLE IF NOT EXISTS jobs (
-            id TEXT PRIMARY KEY,
-            status TEXT NOT NULL DEFAULT 'pending',
-            mode TEXT NOT NULL DEFAULT 'text-to-image',
-            prompt TEXT NOT NULL,
-            output_size TEXT NOT NULL DEFAULT '1K',
-            temperature REAL NOT NULL DEFAULT 1,
-            aspect_ratio TEXT NOT NULL DEFAULT '1:1',
-            batch_job_name TEXT,
-            batch_temp_file TEXT,
-            total_items INTEGER NOT NULL DEFAULT 0,
-            completed_items INTEGER NOT NULL DEFAULT 0,
-            failed_items INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
+/// Installs from before the version number already have these tables, so every line has to be safe to repeat.
+const V1: &str = r#"
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'pending',
+    mode TEXT NOT NULL DEFAULT 'text-to-image',
+    prompt TEXT NOT NULL,
+    output_size TEXT NOT NULL DEFAULT '1K',
+    temperature REAL NOT NULL DEFAULT 1,
+    aspect_ratio TEXT NOT NULL DEFAULT '1:1',
+    batch_job_name TEXT,
+    batch_temp_file TEXT,
+    total_items INTEGER NOT NULL DEFAULT 0,
+    completed_items INTEGER NOT NULL DEFAULT 0,
+    failed_items INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS job_items (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    input_prompt TEXT,
+    input_image_path TEXT,
+    output_image_path TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_job_items_job_id ON job_items(job_id);
+CREATE INDEX IF NOT EXISTS idx_job_items_status ON job_items(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#;
 
-        CREATE TABLE IF NOT EXISTS job_items (
-            id TEXT PRIMARY KEY,
-            job_id TEXT NOT NULL,
-            input_prompt TEXT,
-            input_image_path TEXT,
-            output_image_path TEXT,
-            status TEXT NOT NULL DEFAULT 'pending',
-            error TEXT,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_job_items_job_id ON job_items(job_id);
-        CREATE INDEX IF NOT EXISTS idx_job_items_status ON job_items(status);
-        CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
-
-        CREATE TABLE IF NOT EXISTS config (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        "#,
-    )?;
-    Ok(())
-}
-
-pub fn get_db(app: &AppHandle) -> &Database {
-    app.state::<Database>().inner()
-}
+/// Money is whole millionths of a dollar. Times called `_ms` are milliseconds since 1970, for comparing; the others are
+/// text, for showing. Lists and settings are JSON. What the app calls a job is a `run` here, because `jobs` is taken.
+const V2: &str = r#"
+CREATE TABLE workflows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    steps TEXT NOT NULL,
+    made_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    workflow_id TEXT,
+    workflow_name TEXT NOT NULL,
+    steps TEXT NOT NULL,
+    started_by TEXT NOT NULL,
+    begun INTEGER NOT NULL,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    send_now INTEGER NOT NULL DEFAULT 0,
+    -- The highest cost shown when an agent started it.
+    cost_limit INTEGER,
+    -- A person said yes to that cost.
+    allowed INTEGER NOT NULL DEFAULT 0,
+    -- The column a person was last told about.
+    told TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE TABLE cards (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id),
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    idea TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    guardrails TEXT NOT NULL,
+    options TEXT NOT NULL,
+    refs TEXT NOT NULL,
+    state TEXT NOT NULL,
+    step INTEGER NOT NULL,
+    -- What the next picture is made from: a whole prompt, or a change to an earlier version.
+    ask TEXT NOT NULL,
+    error TEXT,
+    -- Why it cannot be sent right now. It is tried again by itself.
+    blocked TEXT,
+    current TEXT,
+    -- The attempt this card is waiting for. A late answer to an older one is kept but moves nothing.
+    active TEXT,
+    stopping INTEGER NOT NULL DEFAULT 0,
+    limit_ok INTEGER NOT NULL DEFAULT 0,
+    hold_until_ms INTEGER,
+    undo TEXT,
+    put_aside_from TEXT,
+    agent_from TEXT,
+    with_agent TEXT,
+    with_agent_since TEXT,
+    -- Who set off the next paid step.
+    cause TEXT NOT NULL
+);
+CREATE INDEX idx_cards_run ON cards(run_id, position);
+CREATE TABLE attempts (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    -- 'prompts', 'image' or 'upscale'
+    kind TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    ask TEXT NOT NULL,
+    request TEXT NOT NULL,
+    options TEXT NOT NULL,
+    -- 'queued', 'sending', 'at_google', 'saving', 'ready', 'failed', 'unclear', 'cancelled'
+    state TEXT NOT NULL,
+    error TEXT,
+    folder TEXT NOT NULL,
+    path TEXT,
+    thumb TEXT,
+    width INTEGER,
+    height INTEGER,
+    cost INTEGER NOT NULL,
+    batch_id TEXT,
+    asked_by TEXT NOT NULL,
+    for_agent INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    not_before_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_attempts_run ON attempts(run_id);
+CREATE INDEX idx_attempts_card ON attempts(card_id);
+CREATE INDEX idx_attempts_day ON attempts(day);
+CREATE INDEX idx_attempts_state ON attempts(state);
+CREATE TABLE batches (
+    -- Also the batch's display name at Google.
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    google_name TEXT,
+    kind TEXT NOT NULL,
+    model TEXT NOT NULL,
+    state TEXT NOT NULL,
+    -- Set just before the one request that must not be repeated.
+    creating INTEGER NOT NULL DEFAULT 0,
+    google_state TEXT,
+    cancel_wanted INTEGER NOT NULL DEFAULT 0,
+    -- Which key sent it: a hash, never the key. Only that key can collect it.
+    key_print TEXT,
+    -- Set when the key in use cannot see it. It is left alone until the key changes.
+    needs_key INTEGER NOT NULL DEFAULT 0,
+    count INTEGER NOT NULL,
+    cost INTEGER NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    checks INTEGER NOT NULL DEFAULT 0,
+    sent_ms INTEGER,
+    last_checked_ms INTEGER,
+    next_check_ms INTEGER,
+    created_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_batches_run ON batches(run_id);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    card_id TEXT,
+    at TEXT NOT NULL,
+    by TEXT NOT NULL,
+    text TEXT NOT NULL,
+    cost INTEGER
+);
+CREATE INDEX idx_events_card ON events(card_id);
+CREATE INDEX idx_events_run ON events(run_id);
+CREATE TABLE notes (
+    id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    by TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_notes_card ON notes(card_id);
+CREATE TABLE refs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    thumb TEXT NOT NULL
+);
+CREATE TABLE requests (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    max_cost INTEGER NOT NULL,
+    run_id TEXT,
+    call TEXT NOT NULL,
+    -- The versions its cards showed when it was asked.
+    seen TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL,
+    result TEXT,
+    error TEXT,
+    created_ms INTEGER NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    answered_ms INTEGER
+);
+CREATE INDEX idx_requests_state ON requests(state);
+CREATE TABLE calls (
+    actor TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    PRIMARY KEY (actor, call_id)
+);
+CREATE TABLE agents (id TEXT PRIMARY KEY, last_active TEXT NOT NULL);
+"#;
 
 #[cfg(test)]
 mod tests {
-    use super::run_migrations;
-    use rusqlite::{params, Connection};
+    use super::*;
 
-    #[test]
-    fn migrations_fresh_db_goes_to_latest() {
-        let conn = Connection::open_in_memory().unwrap();
-        run_migrations(&conn).unwrap();
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 1);
-
-        // All v1 tables exist and are writable.
-        conn.execute("INSERT INTO jobs (id, prompt) VALUES ('j1', 'p')", [])
-            .unwrap();
-        conn.execute(
-            "INSERT INTO job_items (id, job_id) VALUES ('i1', 'j1')",
-            [],
-        )
-        .unwrap();
-        conn.execute("INSERT INTO config (key, value) VALUES ('k', 'v')", [])
-            .unwrap();
+    fn version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
     }
 
     #[test]
-    fn migrations_are_idempotent() {
-        let conn = Connection::open_in_memory().unwrap();
-        run_migrations(&conn).unwrap();
-        // Running again must not error or reset user_version.
-        run_migrations(&conn).unwrap();
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 1);
+    fn a_new_database_goes_to_the_latest_version_and_stays_there() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        run_migrations(&mut conn).unwrap();
+        assert_eq!(version(&conn), 2);
     }
 
     #[test]
-    fn migrations_preserve_existing_data() {
-        let conn = Connection::open_in_memory().unwrap();
-        run_migrations(&conn).unwrap();
-        conn.execute(
-            "INSERT INTO jobs (id, prompt) VALUES ('j1', 'keep me')",
-            [],
-        )
-        .unwrap();
-
-        // Simulate a reboot — re-run migrations on a DB with pre-existing rows.
-        run_migrations(&conn).unwrap();
-
-        let prompt: String = conn
-            .query_row("SELECT prompt FROM jobs WHERE id = 'j1'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(prompt, "keep me");
-    }
-
-    #[test]
-    fn migrations_upgrade_legacy_unversioned_db() {
-        // Simulate an install that pre-dates the ladder: the v1 schema
-        // exists but user_version is still 0 (because the old init used
-        // bare CREATE TABLE IF NOT EXISTS without PRAGMA user_version).
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            r#"
-            CREATE TABLE jobs (
-                id TEXT PRIMARY KEY, status TEXT, mode TEXT, prompt TEXT,
-                output_size TEXT, temperature REAL, aspect_ratio TEXT,
-                batch_job_name TEXT, batch_temp_file TEXT,
-                total_items INTEGER, completed_items INTEGER, failed_items INTEGER,
-                created_at TEXT, updated_at TEXT
-            );
-            CREATE TABLE job_items (
-                id TEXT PRIMARY KEY, job_id TEXT, input_prompt TEXT,
-                input_image_path TEXT, output_image_path TEXT, status TEXT,
-                error TEXT, created_at TEXT, updated_at TEXT
-            );
-            CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            "#,
-        )
-        .unwrap();
-        conn.execute("INSERT INTO jobs (id, prompt) VALUES ('legacy', 'old')", [])
-            .unwrap();
-
-        let before: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(before, 0);
-
-        run_migrations(&conn).unwrap();
-
-        let after: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(after, 1);
-
-        // Pre-existing data survives the migration replay.
-        let prompt: String = conn
-            .query_row("SELECT prompt FROM jobs WHERE id = 'legacy'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(prompt, "old");
-    }
-
-    fn seed_job(conn: &Connection, id: &str, status: &str) {
-        conn.execute(
-            "INSERT INTO jobs (id, status, mode, prompt) VALUES (?1, ?2, 'text-to-image', 'p')",
-            params![id, status],
-        )
-        .unwrap();
-    }
-
-    fn seed_item(conn: &Connection, id: &str, job_id: &str, status: &str) {
-        conn.execute(
-            "INSERT INTO job_items (id, job_id, status) VALUES (?1, ?2, ?3)",
-            params![id, job_id, status],
-        )
-        .unwrap();
-    }
-
-    fn setup_with_items() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        super::run_migrations(&conn).unwrap();
-        conn
-    }
-
-    #[test]
-    fn retry_filter_selects_only_pending_after_reset() {
-        let conn = setup_with_items();
-        seed_job(&conn, "job1", "failed");
-        seed_item(&conn, "i_done", "job1", "completed");
-        seed_item(&conn, "i_bad", "job1", "failed");
-        seed_item(&conn, "i_new", "job1", "pending");
-
-        // Reset failed -> pending (what submit_batch does on retry)
-        let now = "2026-04-16T00:00:00Z";
-        conn.execute(
-            "UPDATE job_items SET status = 'pending', error = NULL, updated_at = ?1
-             WHERE job_id = ?2 AND status = 'failed'",
-            params![now, "job1"],
-        )
-        .unwrap();
-
-        // The retry submit query should match only non-completed items.
-        let mut stmt = conn
-            .prepare(
-                "SELECT id FROM job_items WHERE job_id = ?1 AND status = 'pending' ORDER BY id",
-            )
-            .unwrap();
-        let ids: Vec<String> = stmt
-            .query_map(params!["job1"], |row| row.get::<_, String>(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-
-        assert_eq!(ids, vec!["i_bad".to_string(), "i_new".to_string()]);
-    }
-
-    #[test]
-    fn count_aggregate_reflects_full_job_not_just_retry_batch() {
-        let conn = setup_with_items();
-        seed_job(&conn, "job1", "downloading");
-        seed_item(&conn, "i_done_prev", "job1", "completed");
-        seed_item(&conn, "i_done_now", "job1", "completed");
-        seed_item(&conn, "i_bad_now", "job1", "failed");
-
-        let (completed, failed): (i32, i32) = conn
-            .query_row(
-                "SELECT
-                   COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
-                 FROM job_items WHERE job_id = ?1",
-                params!["job1"],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-
-        assert_eq!(completed, 2, "prior completions must survive aggregation");
-        assert_eq!(failed, 1);
-    }
-
-    #[test]
-    fn retry_with_no_pending_items_returns_empty_set() {
-        let conn = setup_with_items();
-        seed_job(&conn, "job1", "completed");
-        seed_item(&conn, "i_done", "job1", "completed");
-
-        let mut stmt = conn
-            .prepare("SELECT id FROM job_items WHERE job_id = ?1 AND status = 'pending'")
-            .unwrap();
-        let count = stmt
-            .query_map(params!["job1"], |row| row.get::<_, String>(0))
-            .unwrap()
-            .count();
-
-        assert_eq!(count, 0, "submit_batch should bail with 'Nothing to submit'");
-    }
-
-    fn setup() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            r#"
-            CREATE TABLE jobs (
-                id TEXT PRIMARY KEY,
-                status TEXT NOT NULL DEFAULT 'pending',
-                mode TEXT NOT NULL DEFAULT 'text-to-image',
-                prompt TEXT NOT NULL,
-                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-            "#,
-        )
-        .unwrap();
-        conn
-    }
-
-    #[test]
-    fn cas_claim_affects_only_processing_rows() {
-        let conn = setup();
-        seed_job(&conn, "pending-1", "pending");
-        seed_job(&conn, "processing-1", "processing");
-        seed_job(&conn, "downloading-1", "downloading");
-
-        let affected = conn
-            .execute(
-                "UPDATE jobs SET status = 'downloading' WHERE id = ?1 AND status = 'processing'",
-                params!["processing-1"],
-            )
-            .unwrap();
-        assert_eq!(affected, 1);
-
-        let after: String = conn
-            .query_row("SELECT status FROM jobs WHERE id = ?1", params!["processing-1"], |r| r.get(0))
-            .unwrap();
-        assert_eq!(after, "downloading");
-    }
-
-    #[test]
-    fn cas_claim_rejects_already_downloading() {
-        let conn = setup();
-        seed_job(&conn, "job-1", "downloading");
-
-        let affected = conn
-            .execute(
-                "UPDATE jobs SET status = 'downloading' WHERE id = ?1 AND status = 'processing'",
-                params!["job-1"],
-            )
-            .unwrap();
-        assert_eq!(affected, 0);
-    }
-
-    #[test]
-    fn cas_claim_rejects_deleted_job() {
-        let conn = setup();
-        // no seed
-        let affected = conn
-            .execute(
-                "UPDATE jobs SET status = 'downloading' WHERE id = ?1 AND status = 'processing'",
-                params!["missing"],
-            )
-            .unwrap();
-        assert_eq!(affected, 0);
-    }
-
-    #[test]
-    fn crash_recovery_resets_downloading_to_processing() {
-        let conn = setup();
-        seed_job(&conn, "stranded", "downloading");
-        seed_job(&conn, "done", "completed");
-        seed_job(&conn, "active", "processing");
-
-        let affected = conn
-            .execute(
-                "UPDATE jobs SET status = 'processing' WHERE status = 'downloading'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(affected, 1);
-
-        let stranded: String = conn
-            .query_row("SELECT status FROM jobs WHERE id = ?1", params!["stranded"], |r| r.get(0))
-            .unwrap();
-        assert_eq!(stranded, "processing");
-
-        let done: String = conn
-            .query_row("SELECT status FROM jobs WHERE id = ?1", params!["done"], |r| r.get(0))
-            .unwrap();
-        assert_eq!(done, "completed");
+    fn old_tables_and_rows_survive_the_upgrade() {
+        // An install from before the version number: tables there, user_version still 0.
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V1).unwrap();
+        conn.execute("INSERT INTO jobs (id, prompt, status) VALUES ('old', 'keep me', 'downloading')", []).unwrap();
+        conn.execute("INSERT INTO job_items (id, job_id) VALUES ('i', 'old')", []).unwrap();
+        run_migrations(&mut conn).unwrap();
+        assert_eq!(version(&conn), 2);
+        let row: (String, String) = conn.query_row("SELECT prompt, status FROM jobs", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(row, ("keep me".into(), "downloading".into()));
+        assert_eq!(conn.query_row("SELECT count(*) FROM job_items", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 }
