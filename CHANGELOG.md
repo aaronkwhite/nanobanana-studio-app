@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased]
+
+Nana Studio is rebuilt around two places: Create, for one picture at a time, and the Board, for jobs.
+
+### Added
+
+- **Create:** make a picture, ask for changes, and keep every version. Takes up to 14 reference pictures, plus guardrails that are added to the prompt.
+- **Now or batch:** make or enlarge a picture right away, or in a batch at half price.
+- **Workflows:** write prompts, make, approve, enlarge and export, in that order. "Ideas to export" and "Quick drafts" are built in.
+- **Board:** every job in one of five lanes, with batches, today's spending and Pause all.
+- **Large view:** approve, reject, change or add a note, with the prompt, versions and history beside the picture.
+- **Agents:** a local MCP server and a skill let agents on this Mac ask for pictures and run jobs. Settings connects Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, VS Code, Devin Desktop, OpenCode and other MCP clients. Agent access is off until you turn it on.
+- **Permissions and spending limits:** choose what agents may do, what they must ask for, and how much can be spent in a day.
+
+### Changed
+
+- The Google key moves from the app's database to the Mac's Keychain. The old copy is deleted after the new one has been read back.
+- Pictures use Nano Banana 3 by default. Nano Banana 2.1 is also available.
+- A request that ends without a clear answer from Google is marked as possibly charged and is never sent again by itself.
+- New look and app icon, in light and dark.
+- Building from source now needs Rust 1.88 or later.
+
+### Removed
+
+- The old batch form and job list. Old jobs are not shown in the new app. Their database records are left in place.
+
 ## [0.4.5] - 2026-04-16
 
 ### Fixes

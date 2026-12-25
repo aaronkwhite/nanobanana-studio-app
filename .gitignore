@@ -35,3 +35,6 @@ coverage/
 .logs/
 .worktrees/
 .superpowers/
+
+# Sample pictures for test mode, not for the public repo
+/src/lib/dev/samples/

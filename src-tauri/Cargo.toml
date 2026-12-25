@@ -1,12 +1,12 @@
 [package]
 name = "nanobanana-studio"
 version = "0.4.5"
-description = "Nana Studio - Batch Media Generation with Gemini"
+description = "Nana Studio - make pictures with Nano Banana"
 authors = ["Aaron K. White"]
 license = "MIT"
 repository = ""
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.89"
 
 [lib]
 name = "app_lib"
@@ -16,13 +16,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5.4", features = [] }
 
 [dependencies]
-tauri = { version = "2.10.0", features = [] }
+tauri = { version = "2.10.0", features = ["macos-private-api", "protocol-asset"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
 tauri-plugin-log = "2"
-tauri-plugin-shell = "2"
+tauri-plugin-opener = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
@@ -31,3 +30,40 @@ chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
 thiserror = "2.0"
 log = "0.4"
+axum = "0.8"
+subtle = "2.6"
+toml_edit = "0.22"
+jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
+async-trait = "0.1"
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+keyring = "4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSBundle", "NSData", "NSError", "NSObject", "NSArray", "NSProcessInfo", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSWorkspace"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse"] }
+
+[dev-dependencies]
+tempfile = "3"
+tauri = { version = "2.10.0", features = ["test"] }
+mockito = "1.7"
+
+# Decoding pictures is far too slow without this in debug builds and tests.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+# Xcode 27's strip leaves build helpers that macOS 27 refuses to load, which stops release builds.
+[profile.release.build-override]
+strip = false
