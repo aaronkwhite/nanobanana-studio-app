@@ -1,19 +1,23 @@
 <script lang="ts">
+	import Check from 'lucide-svelte/icons/check';
 	import { fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import { app } from '$lib/app/state.svelte';
 	import { ms } from '$lib/ui/motion';
 
 	let el = $state<HTMLElement>();
+	/* Remembered while the message leaves, so it goes back the way it came. */
+	let last = false;
+	const done = $derived.by(() => (app.message ? (last = !!app.message.done) : last));
 	$effect(() => {
 		const id = app.message?.id;
 		if (!id) return;
-		let t = setTimeout(function done() {
+		let t = setTimeout(function end() {
 			const reading = el?.matches(':hover') || el?.contains(document.activeElement);
 			if (!reading) app.message = null;
 			/* The engine stops holding soon after this, so Undo never outlives it. */
 			else if (app.message?.undo) app.message = { id, text: app.message.text };
-			else t = setTimeout(done, 1000);
+			else t = setTimeout(end, 1000);
 		}, 6000);
 		return () => clearTimeout(t);
 	});
@@ -21,9 +25,14 @@
 
 <div class="sr" role="status">{app.message?.text ?? ''}</div>
 {#if app.message}
-	<div class="msg float" bind:this={el} transition:fly={{ y: 8, duration: ms(180), easing: cubicOut }}>
+	<div class="msg float" class:glass={done} class:done bind:this={el} transition:fly={{ y: done ? -8 : 8, duration: ms(180), easing: cubicOut }}>
+		{#if done}<Check size={16} strokeWidth={1.75} />{/if}
 		<span aria-hidden="true">{app.message.text}</span>
 		{#if app.message.undo}<button class="b sm" onclick={app.message.undo}>Undo</button>{/if}
+		{#if app.message.path}
+			{@const path = app.message.path}
+			<button class="b sm" onclick={() => app.run('show_saved', { path })}>Show in Finder</button>
+		{/if}
 	</div>
 {/if}
 
@@ -49,11 +58,21 @@
 	.msg:has(button) {
 		padding: 6px 6px 6px 14px;
 	}
-	.b {
+	/* Under the top bar, clear of the prompt and next to the picture it is about */
+	.msg.done {
+		--ring: var(--text);
+		top: 66px;
+		bottom: auto;
+		gap: 10px;
+		background: var(--glass-strong);
+		color: var(--text);
+		border-radius: 11px;
+	}
+	.msg:not(.done) .b {
 		background: none;
 		border-color: #6a6a6a;
 	}
-	.b:hover {
+	.msg:not(.done) .b:hover {
 		background: #4a4a4a;
 	}
 </style>

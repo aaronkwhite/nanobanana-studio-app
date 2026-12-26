@@ -42,8 +42,8 @@ keyring = "4"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSBundle", "NSData", "NSError", "NSObject", "NSArray", "NSProcessInfo", "block2"] }
-objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSBundle", "NSData", "NSError", "NSObject", "NSArray", "NSProcessInfo", "NSURL", "NSGeometry", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse"] }
 

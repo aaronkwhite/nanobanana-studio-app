@@ -43,6 +43,8 @@ pub fn run() {
         .plugin(logging())
         .invoke_handler(commands::handler())
         .setup(|app| {
+            // Copies made for dragging out. The app they were dropped on may still be reading them until now.
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join("nana-studio-drag"));
             let real_data = app.path().app_data_dir()?;
             let options = options(test_setting("NANA_DATA_DIR").map(PathBuf::from), test_setting("NANA_GOOGLE_URL"), real_data, app.path().picture_dir()?, &app.config().identifier);
             let data_dir = options.data_dir.clone();

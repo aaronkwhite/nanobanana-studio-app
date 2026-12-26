@@ -257,10 +257,7 @@
 						{#if !app.board.length && !people[1]}
 							<button
 								class="b sm start"
-								onclick={() => {
-									app.go('settings');
-									app.page = 'Agents';
-								}}>Connect an agent</button
+								onclick={() => app.openSettings('Agents')}>Connect an agent</button
 							>
 						{/if}
 					{/if}

@@ -22,6 +22,10 @@ export async function call<T = void>(cmd: string, args: Record<string, unknown> 
 	return invoke<T>(cmd, Object.fromEntries(Object.entries(args).map(([k, v]) => [camel(k), v])));
 }
 
+export async function appVersion(): Promise<string> {
+	return inApp ? (await import('@tauri-apps/api/app')).getVersion() : 'in development';
+}
+
 let toUrl: (path: string) => string = (p) => p;
 export const fileUrl = (path: string | null | undefined) => (path ? toUrl(path) : '');
 
@@ -61,7 +65,7 @@ export async function pickImages(): Promise<string[]> {
 	const { open } = await import('@tauri-apps/plugin-dialog');
 	const got = await open({
 		multiple: true,
-		filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'webp'] }]
+		filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'] }]
 	});
 	return got ? [got].flat() : [];
 }
@@ -70,12 +74,6 @@ export async function pickFolder(): Promise<string | null> {
 	if (!real) return null;
 	const { open } = await import('@tauri-apps/plugin-dialog');
 	return (await open({ directory: true })) as string | null;
-}
-
-export async function pickSave(name: string): Promise<string | null> {
-	if (!real) return null;
-	const { save } = await import('@tauri-apps/plugin-dialog');
-	return save({ defaultPath: name });
 }
 
 /** Follows the Mac's Reduce transparency setting. */

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { app } from '$lib/app/state.svelte';
 	import { call } from '$lib/app/backend';
 	import { code, reason } from '$lib/app/format';
@@ -9,6 +10,8 @@
 	let wrong = $state('');
 	/** Pictures at Google can only be collected with the key that sent them. */
 	let sure = $state(false);
+	let gone = false;
+	onDestroy(() => (gone = true));
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
@@ -24,6 +27,7 @@
 			app.focusPrompt();
 		} catch (err) {
 			wrong = reason(err);
+			if (gone) app.say(wrong);
 			sure = code(err) === 'batch_running';
 		}
 		busy = false;

@@ -9,11 +9,13 @@
 	import { fileUrl } from '$lib/app/backend';
 	import { about, clock, currentOf, isHeld, ratio, usd } from '$lib/app/format';
 	import { ms, morph } from '$lib/ui/motion';
+	import { picture } from '$lib/ui/picture';
 	import Hex from '$lib/ui/Hex.svelte';
 	import Mark from '$lib/ui/Mark.svelte';
 	import Thumb from '$lib/ui/Thumb.svelte';
 	import PictureList from './PictureList.svelte';
 	import Thread from './Thread.svelte';
+	import PictureTools from './PictureTools.svelte';
 	import PromptBox from './PromptBox.svelte';
 	import KeyForm from './KeyForm.svelte';
 	import type { Version } from '$lib/types/engine';
@@ -95,7 +97,7 @@
 		if (failed) untrack(() => app.create.change.trim() || putBack());
 	});
 	function key(e: KeyboardEvent) {
-		if ((e.target as HTMLElement).matches('textarea, input') || e.metaKey || e.ctrlKey || app.open) return;
+		if ((e.target as HTMLElement).matches('textarea, input') || e.metaKey || e.ctrlKey || app.open || app.exporting || app.settings) return;
 		if (e.key.toLowerCase() === 'v' && (app.snap?.settings.shortcuts || e.type === 'keyup')) comparing = e.type === 'keydown';
 		if (e.type !== 'keydown') return;
 		const at = app.tries.findIndex((x) => x.id === v?.id);
@@ -144,17 +146,23 @@
 		<div class="stage" style:--d="{dock || 138}px">
 			{#if shown}
 				{@const now = comparing && before ? before : shown}
+				{@const wide = shown.width && shown.height ? shown.width / shown.height : ratio(shown.options.shape)}
 				<button
 					class="shot"
+					style:--ratio={wide}
 					class:busy={v?.state !== 'ready'}
 					disabled={v?.state !== 'ready'}
 					aria-label="Open try {shown.number} large"
 					onclick={enlarge}
+					use:picture={{ card: app.session, v: shown }}
 				>
 					{#key now.id}
 						<img src={fileUrl(now.path)} alt={now.ask} in:fade={{ duration: comparing ? 0 : ms(400) }} />
 					{/key}
 				</button>
+				<div class="over" style:--ratio={wide}>
+					<div class="tools glass float" role="group" aria-label="This picture"><PictureTools card={app.session} v={shown} off={!!app.open} button="b q sm" /></div>
+				</div>
 			{:else}
 				{@const shape = ratio((v ?? app.session).options.shape)}
 				<div class="frame" style:aspect-ratio={shape} style:--ratio={shape}></div>
@@ -280,9 +288,22 @@
 		position: relative;
 		flex: 1;
 		min-height: 0;
-		overflow: clip;
-		background: var(--canvas);
 		isolation: isolate;
+	}
+	/* The canvas and the picture's colors go on behind the top bar. The window clips them. */
+	.room::before,
+	.room::after {
+		content: '';
+		position: absolute;
+		inset: -120px 0 0;
+		background: var(--canvas);
+		z-index: -1;
+		pointer-events: none;
+	}
+	/* Holds back a very bright picture evenly, so the text in the top bar stays readable */
+	.room::after {
+		background: var(--cap);
+		mix-blend-mode: darken;
 	}
 	.room.list {
 		--l: 260px;
@@ -295,7 +316,7 @@
 	}
 	.air {
 		position: absolute;
-		inset: -80px;
+		inset: -220px -80px -80px;
 		background-size: cover;
 		background-position: center;
 		filter: blur(70px) saturate(1.25);
@@ -372,13 +393,11 @@
 		border-radius: 10px;
 	}
 	.shot {
-		position: absolute;
-		inset: 0;
 		border: 0;
 		padding: 0;
 		background: none;
 		display: grid;
-		place-items: center;
+		grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 		cursor: zoom-in;
 	}
 	.shot img {
@@ -391,6 +410,31 @@
 		transition:
 			filter 400ms var(--ease-out),
 			opacity 400ms var(--ease-out);
+	}
+	/* As large as the picture itself, so nothing beside it opens it and its buttons sit in its corner */
+	.shot,
+	.over {
+		position: absolute;
+		inset: 0;
+		margin: auto;
+		width: min(100cqw, 100cqh * var(--ratio));
+		height: min(100cqh, 100cqw / var(--ratio));
+	}
+	/* The buttons still fit on a tall picture in a small window */
+	.over {
+		min-width: min(300px, 100cqw);
+		pointer-events: none;
+	}
+	.tools {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		display: flex;
+		gap: 2px;
+		padding: 4px;
+		border-radius: 11px;
+		background: var(--glass-strong);
+		pointer-events: auto;
 	}
 	.shot.busy {
 		cursor: default;

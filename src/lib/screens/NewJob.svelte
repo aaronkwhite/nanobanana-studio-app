@@ -63,10 +63,7 @@
 	async function add(start: boolean) {
 		if (!ideas.length || busy || (start && !current)) return;
 		if (start && !app.snap?.key.has_key) {
-			shut();
-			app.go('settings');
-			app.page = 'Google';
-			return;
+			return app.openSettings('Google');
 		}
 		busy = true;
 		const job = await app.run<Job>('start_job', { request: request(start) });
@@ -78,6 +75,7 @@
 		app.say(start ? 'Job started' : 'Added to To do');
 	}
 	function keys(e: KeyboardEvent) {
+		if (app.settings) return;
 		if (e.key === 'Escape') return shut();
 		if (e.metaKey && e.key === 'Enter' && !e.repeat) return void add(true);
 		if (e.key !== 'Tab') return;
@@ -90,7 +88,7 @@
 
 <svelte:window onkeydown={keys} />
 
-<div class="veil" transition:fade={{ duration: ms(160) }}>
+<div class="veil" inert={app.settings} transition:fade={{ duration: ms(160) }}>
 	<div
 		class="sheet glass float"
 		role="dialog"

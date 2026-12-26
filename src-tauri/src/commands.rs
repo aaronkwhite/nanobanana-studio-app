@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tauri::ipc::Invoke;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime, State, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::engine::{files, Actor, Batch, Card, Decision, Engine, EngineError, Estimate, Job, KeyStatus, MakeRequest, Outcome, Reference, Result, Settings, Snapshot, StartRequest, Workflow};
+use crate::engine::{files, rules, Actor, Batch, Card, Decision, Engine, EngineError, Estimate, Job, KeyStatus, MakeRequest, Outcome, Reference, Result, Settings, Snapshot, StartRequest, Workflow};
 use crate::mcp;
 
 pub struct DataDir(pub PathBuf);
@@ -220,15 +220,65 @@ fn show_in_finder<R: Runtime>(app: AppHandle<R>, engine: State<'_, Engine>, vers
     app.opener().reveal_item_in_dir(path).map_err(|_| err("finder", "Finder did not open."))
 }
 
-/// `dest` is what the person picked in the Mac's save panel, which has also asked about replacing a file.
+/// Saves pictures with a readable name, more than one with numbers after it. No folder means Downloads. Gives back where
+/// they are. Never replaces a file. One that fails does not hold up the others, and the error says which it was.
 #[tauri::command(async)]
-fn save_copy(engine: State<'_, Engine>, data: State<'_, DataDir>, version_id: String, dest: String) -> Result<()> {
-    let source = engine.version_path(&version_id)?;
-    let dest = Path::new(&dest);
-    if !dest.is_absolute() || real(dest).starts_with(real(&data.0)) {
-        return Err(err("bad_place", "Pick another folder for the copy."));
+fn export_pictures<R: Runtime>(app: AppHandle<R>, engine: State<'_, Engine>, data: State<'_, DataDir>, version_ids: Vec<String>, name: String, kind: files::FileType, folder: Option<String>) -> Result<Vec<PathBuf>> {
+    let folder = match folder {
+        Some(folder) => PathBuf::from(folder),
+        None => app.path().download_dir().map_err(|_| err("bad_place", "The Downloads folder was not found. Pick a folder with Export."))?,
+    };
+    if !folder.is_absolute() || real(&folder).starts_with(real(&data.0)) {
+        return Err(err("bad_place", "Pick another folder for the pictures."));
     }
-    files::save_as(&source, dest)
+    let name = rules::file_name(&name);
+    let many = version_ids.len() > 1;
+    let named = |i: usize| if many { format!("{name} {}", i + 1) } else { name.clone() };
+    let (mut saved, mut failed) = (Vec::new(), Vec::new());
+    for (i, id) in version_ids.iter().enumerate() {
+        match engine.version_path(id).and_then(|source| files::save_for_person(&source, &folder, &named(i), kind)) {
+            Ok(path) => saved.push(path),
+            Err(e) => failed.push((i + 1, e)),
+        }
+    }
+    let Some((first, error)) = failed.first() else { return Ok(saved) };
+    if !many {
+        return Err(error.clone());
+    }
+    let place = folder.file_name().unwrap_or_default().to_string_lossy();
+    Err(err(error.code, &format!("{} of {} pictures were saved in {place}. Number {first} was not. {}", saved.len(), version_ids.len(), error.message)))
+}
+
+/// Shows a file that was just saved.
+#[tauri::command(async)]
+fn show_saved<R: Runtime>(app: AppHandle<R>, path: PathBuf) -> Result<()> {
+    if !path.exists() {
+        return Err(err("file_gone", "The file is not there anymore. It may have been moved or deleted."));
+    }
+    app.opener().reveal_item_in_dir(path).map_err(|_| err("finder", "Finder did not open."))
+}
+
+/// Lets a picture be dragged into Finder or another app, as a file with a readable name. Answers when it is let go.
+#[tauri::command]
+async fn drag_out<R: Runtime>(window: WebviewWindow<R>, engine: State<'_, Engine>, version_id: String, name: String) -> Result<()> {
+    let source = engine.version_path(&version_id)?;
+    let failed = || err("drag", "This picture could not be dragged out. Use Download instead.");
+    let folder = std::env::temp_dir().join("nana-studio-drag").join(&version_id);
+    let file = folder.join(format!("{}.{}", rules::file_name(&name), source.extension().unwrap_or_default().to_string_lossy()));
+    std::fs::create_dir_all(&folder).and_then(|()| std::fs::copy(&source, &file)).map_err(|_| failed())?;
+    let small = engine.version_thumb(&version_id).and_then(|t| files::drag_picture(&t)).or_else(|| files::drag_picture(&source));
+    let small = small.ok_or_else(|| err("bad_picture", "This picture could not be opened."))?;
+    let (ended, end) = tokio::sync::oneshot::channel();
+    let from = window.clone();
+    let start = move || match from.ns_view() {
+        // SAFETY: the view belongs to `from`, which is alive here.
+        Ok(view) => unsafe { crate::mac::drag_file(view, &file, &small, ended) },
+        Err(e) => log::error!("A picture could not be dragged out: {e}"),
+    };
+    window.run_on_main_thread(start).map_err(|_| failed())?;
+    // Nothing is sent when the button was let go before the drag could start.
+    let _ = end.await;
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -246,6 +296,7 @@ fn link(which: &str) -> Option<&'static str> {
     match which {
         "get_key" => Some("https://aistudio.google.com/api-keys"),
         "spending_cap" => Some("https://aistudio.google.com/spend"),
+        "coffee" => Some("https://buymeacoffee.com/aaronkwhite"),
         _ => None,
     }
 }
@@ -308,7 +359,9 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         delete_key,
         test_key,
         show_in_finder,
-        save_copy,
+        export_pictures,
+        show_saved,
+        drag_out,
         copy_image,
         open_link,
         reduce_transparency,
@@ -324,7 +377,6 @@ mod tests {
     use serde_json::{json, Value};
     use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
     use tauri::webview::InvokeRequest;
-    use tauri::WebviewWindow;
 
     /// The app's own commands on a fake window, with its data in `dir` and nothing listening where Google would be.
     fn window(dir: &Path) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
@@ -379,7 +431,9 @@ mod tests {
             ("add_references", json!({ "paths": ["/nowhere.png"] })),
             ("reference_from_version", json!({ "versionId": "x" })),
             ("show_in_finder", json!({ "versionId": "x" })),
-            ("save_copy", json!({ "versionId": "x", "dest": "/nowhere/a.jpg" })),
+            ("export_pictures", json!({ "versionIds": ["x"], "name": "Fly", "kind": "as_made", "folder": "/nowhere" })),
+            ("show_saved", json!({ "path": "/nowhere/a.jpg" })),
+            ("drag_out", json!({ "versionId": "x", "name": "Fly" })),
             ("copy_image", json!({ "versionId": "x" })),
             ("save_key", json!({ "key": "", "confirm": false })),
             ("open_link", json!({ "which": "https://example.com" })),
@@ -390,6 +444,8 @@ mod tests {
             let error = call(&window, cmd, args).expect_err(cmd);
             assert!(error["code"].is_string() && error["message"].is_string(), "{cmd}: {error}");
         }
+        let error = call(&window, "export_pictures", json!({ "versionIds": ["x", "y"], "name": "Fly", "kind": "png", "folder": "/nowhere" })).unwrap_err();
+        assert!(error["message"].as_str().unwrap().starts_with("0 of 2 pictures were saved in nowhere. Number 1 was not. "), "{error}");
     }
 
     #[test]
@@ -438,6 +494,7 @@ mod tests {
     #[test]
     fn only_our_own_links_open() {
         assert!(["get_key", "spending_cap"].iter().all(|w| link(w).unwrap().starts_with("https://aistudio.google.com/")));
+        assert_eq!(link("coffee"), Some("https://buymeacoffee.com/aaronkwhite"));
         assert_eq!(link("https://aistudio.google.com/spend"), None);
     }
 }

@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -116,9 +117,29 @@ pub fn can_write(folder: &str) -> bool {
     ok
 }
 
+fn is_heic(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp") && matches!(bytes.get(8..12), Some(b"heic" | b"heix" | b"heim" | b"heis" | b"mif1"))
+}
+
+/// macOS reads HEIC and the image crate does not. The colors become sRGB, because the profile is not kept later.
+/// The rotation stays a tag, which `decode` applies.
+fn heic_to_jpeg(source: &Path, dir: &Path) -> Option<Vec<u8>> {
+    fs::create_dir_all(dir).ok()?;
+    let part = dir.join(format!(".{}.part.jpg", uuid::Uuid::new_v4()));
+    let done = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-s", "formatOptions", "100", "--matchTo", "/System/Library/ColorSync/Profiles/sRGB Profile.icc"])
+        .arg(source.canonicalize().ok()?)
+        .arg("--out")
+        .arg(&part)
+        .output();
+    let bytes = done.ok().filter(|o| o.status.success()).and_then(|_| fs::read(&part).ok());
+    let _ = fs::remove_file(&part);
+    bytes
+}
+
 /// A copy to send with requests. The same picture added twice is one reference.
 pub fn add_reference(data_dir: &Path, source: &Path, name: &str) -> Result<Reference> {
-    let unreadable = || err("bad_reference", format!("{} could not be opened as a picture. Use a JPEG, PNG or WebP file.", super::rules::quoted(name)));
+    let unreadable = || err("bad_reference", format!("{} could not be opened as a picture. Use a JPEG, PNG, WebP or HEIC file.", super::rules::quoted(name)));
     let about = fs::metadata(source).map_err(|_| unreadable())?;
     if !about.is_file() {
         return Err(unreadable());
@@ -127,15 +148,18 @@ pub fn add_reference(data_dir: &Path, source: &Path, name: &str) -> Result<Refer
         return Err(err("bad_reference", format!("{} is larger than 100 MB. Use a smaller picture.", super::rules::quoted(name))));
     }
     let bytes = fs::read(source).map_err(|_| unreadable())?;
+    let id: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let dir = data_dir.join("references");
+    let heic = is_heic(&bytes);
+    let bytes = if heic { heic_to_jpeg(source, &dir).ok_or_else(unreadable)? } else { bytes };
     let (_, mut ext, _) = format_of(&bytes).ok_or_else(unreadable)?;
     let picture = decode(&bytes).ok_or_else(unreadable)?;
-    let id: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
     let mut keep = bytes;
-    if keep.len() > REFERENCE_BYTES || picture.width().max(picture.height()) > REFERENCE_SIDE {
+    // A converted photo still has where it was taken inside. Writing it again leaves that out.
+    if heic || keep.len() > REFERENCE_BYTES || picture.width().max(picture.height()) > REFERENCE_SIDE {
         keep = as_jpeg(&picture).ok_or_else(unreadable)?;
         ext = "jpg";
     }
-    let dir = data_dir.join("references");
     let path = dir.join(format!("{id}.{ext}"));
     let failed = |_| err("disk", "The reference picture could not be saved. Check that there is free space on this Mac.");
     write_whole(&path, &keep).map_err(failed)?;
@@ -163,9 +187,14 @@ pub fn for_request(path: &str, whole: bool) -> Option<(&'static str, String)> {
 /// Copies to `<folder>/<name>.<ext>`, or `<name> 2` and so on when another file has that name. Never overwrites. The name
 /// appears only once the file is whole, and a copy that is there already, as after a crash, is not made again.
 pub fn copy_new(source: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    write_new(&fs::read(source)?, source, folder, name, &source.extension().unwrap_or_default().to_string_lossy())
+}
+
+fn write_new(bytes: &[u8], source: &Path, folder: &Path, name: &str, ext: &str) -> io::Result<PathBuf> {
+    // Two copies of one picture at once would write to the same unfinished file.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(folder)?;
-    let ext = source.extension().unwrap_or_default().to_string_lossy().into_owned();
-    let bytes = fs::read(source)?;
     // After a crash this can be another name for a finished copy. Writing into it would change that copy.
     let part = folder.join(format!(".{}.part", source.file_stem().unwrap_or_default().to_string_lossy()));
     if let Err(e) = fs::remove_file(&part) {
@@ -187,7 +216,7 @@ pub fn copy_new(source: &Path, folder: &Path, name: &str) -> io::Result<PathBuf>
         }
     }
     let copied = File::create(&part).and_then(|mut f| {
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()
     });
     let named = copied.and_then(|()| {
@@ -210,19 +239,40 @@ pub fn copy_new(source: &Path, folder: &Path, name: &str) -> io::Result<PathBuf>
     named
 }
 
-/// Copies a picture to the exact place a person picked, as PNG when that is what they named it.
-pub fn save_as(source: &Path, dest: &Path) -> Result<()> {
-    let kind = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase()).map(|e| if e == "jpeg" { "jpg".into() } else { e });
-    let bytes = if kind(dest) == kind(source) {
-        fs::read(source).ok()
-    } else if kind(dest).as_deref() == Some("png") {
-        as_png(&source.to_string_lossy())
-    } else {
-        let ext = kind(source).unwrap_or_default();
-        return Err(err("bad_name", format!("Give the copy a name that ends in .{ext} or .png.")));
-    };
-    let bytes = bytes.ok_or_else(|| err("bad_picture", "This picture could not be opened."))?;
-    fs::write(dest, bytes).map_err(|_| err("disk", "The copy could not be saved there. Check that there is free space and that you may write in that folder."))
+/// The type a person wants the file to have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileType {
+    AsMade,
+    Png,
+    Jpeg,
+}
+
+/// Saves a picture for a person under a name they can read, in the type they want and at its full size. Never overwrites.
+pub fn save_for_person(source: &Path, folder: &Path, name: &str, kind: FileType) -> Result<PathBuf> {
+    let failed = |_| err("disk", format!("The picture could not be saved in {}. Check that there is free space and that Nana Studio may use that folder.", folder.display()));
+    let unreadable = || err("bad_picture", "This picture could not be opened.");
+    match kind {
+        FileType::AsMade => copy_new(source, folder, name).map_err(failed),
+        FileType::Png => write_new(&as_png(&source.to_string_lossy()).ok_or_else(unreadable)?, source, folder, name, "png").map_err(failed),
+        FileType::Jpeg => {
+            let bytes = fs::read(source).map_err(|_| unreadable())?;
+            if format_of(&bytes).is_some_and(|f| f.0 == ImageFormat::Jpeg) {
+                return write_new(&bytes, source, folder, name, "jpg").map_err(failed);
+            }
+            let mut out = io::Cursor::new(Vec::new());
+            let picture = decode(&bytes).ok_or_else(unreadable)?.to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode_image(&picture).map_err(|_| unreadable())?;
+            write_new(out.get_ref(), source, folder, name, "jpg").map_err(failed)
+        }
+    }
+}
+
+/// The small picture that follows the pointer while one is dragged out of the window.
+pub fn drag_picture(path: &Path) -> Option<Vec<u8>> {
+    let mut out = io::Cursor::new(Vec::new());
+    decode(&fs::read(path).ok()?)?.thumbnail(160, 160).write_to(&mut out, ImageFormat::Png).ok()?;
+    Some(out.into_inner())
 }
 
 /// The picture as PNG, for the clipboard.
@@ -273,16 +323,38 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_what_its_name_says() {
+    fn a_saved_file_has_the_type_a_person_picked_at_full_size() {
         let dir = tempfile::tempdir().unwrap();
-        let at = |n: &str| dir.path().join(n);
-        fs::write(at("a.jpg"), as_jpeg(&decode(&png(8, 8)).unwrap()).unwrap()).unwrap();
-        save_as(&at("a.jpg"), &at("b.JPEG")).unwrap();
-        save_as(&at("a.jpg"), &at("b.png")).unwrap();
-        let is = |n: &str| format_of(&fs::read(at(n)).unwrap()).unwrap().0;
-        assert_eq!((is("b.JPEG"), is("b.png")), (ImageFormat::Jpeg, ImageFormat::Png));
-        assert_eq!(save_as(&at("a.jpg"), &at("b.txt")).unwrap_err().code, "bad_name");
-        assert!(!at("b.txt").exists());
+        let (a, b, out) = (dir.path().join("id1.png"), dir.path().join("id2.jpg"), dir.path().join("Out"));
+        fs::write(&a, png(3500, 8)).unwrap();
+        fs::write(&b, as_jpeg(&decode(&png(8, 8)).unwrap()).unwrap()).unwrap();
+        for (source, kind, name, format) in [
+            (&a, FileType::AsMade, "one.png", ImageFormat::Png),
+            (&a, FileType::Jpeg, "one.jpg", ImageFormat::Jpeg),
+            (&b, FileType::AsMade, "two.jpg", ImageFormat::Jpeg),
+            (&b, FileType::Jpeg, "two.jpg", ImageFormat::Jpeg),
+            (&b, FileType::Png, "two.png", ImageFormat::Png),
+        ] {
+            let saved = save_for_person(source, &out, name.split('.').next().unwrap(), kind).unwrap();
+            assert_eq!(saved, out.join(name));
+            assert_eq!(format_of(&fs::read(&saved).unwrap()).unwrap().0, format);
+        }
+        assert_eq!(image::open(out.join("one.jpg")).unwrap().width(), 3500);
+        fs::write(&a, png(9, 9)).unwrap();
+        assert_eq!(save_for_person(&a, &out, "one", FileType::AsMade).unwrap(), out.join("one 2.png"), "another picture never replaces a file");
+        fs::write(&a, b"hello").unwrap();
+        assert_eq!(save_for_person(&a, &out, "bad", FileType::Jpeg).unwrap_err().code, "bad_picture");
+        assert_eq!(save_for_person(&b, &b, "x", FileType::AsMade).unwrap_err().code, "disk");
+    }
+
+    #[test]
+    fn the_same_picture_saved_twice_at_once_is_one_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, out) = (dir.path().join("s.png"), dir.path().join("Out"));
+        fs::write(&source, vec![7; 20_000_000]).unwrap();
+        let saved: Vec<_> = std::thread::scope(|s| (0..4).map(|_| s.spawn(|| copy_new(&source, &out, "Fly"))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap().unwrap()).collect());
+        assert!(saved.iter().all(|p| *p == out.join("Fly.png")));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
     }
 
     #[test]
@@ -305,6 +377,34 @@ mod tests {
         assert!(copy_new(&source, &out, "01 Fly").unwrap().ends_with("01 Fly 3.png"));
         assert_eq!(fs::read(second).unwrap(), b"edited");
         assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_heic_photo_is_kept_as_a_jpeg_the_right_way_up() {
+        // Both are 300 x 200 with the left third red in Display P3 (204, 77, 77), and a tag that says how to turn them.
+        let right: &[u8] = include_bytes!("../../tests/pictures/turned-right.heic");
+        let left: &[u8] = include_bytes!("../../tests/pictures/turned-left.heic");
+        let dir = tempfile::tempdir().unwrap();
+        for (bytes, red, blue) in [(right, 20, 280), (left, 280, 20)] {
+            let source = dir.path().join("-a photo.HEIC");
+            fs::write(&source, bytes).unwrap();
+            let kept = add_reference(dir.path(), &source, "photo").unwrap();
+            assert!(kept.path.ends_with(".jpg"));
+            assert_eq!(for_request(&kept.path, true).unwrap().0, "image/jpeg");
+            let stored = fs::read(&kept.path).unwrap();
+            assert!(!stored.windows(4).any(|w| w == b"Exif"));
+            let picture = decode(&stored).unwrap().to_rgb8();
+            assert_eq!(picture.dimensions(), (200, 300));
+            let [r, g, b] = picture.get_pixel(100, red).0;
+            assert!(r > 212 && g < 90 && b < 90, "the red is {r} {g} {b}");
+            assert!(picture.get_pixel(100, blue).0[2] > 200);
+            assert_eq!(image::open(&kept.thumb).unwrap().height(), 300);
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+        }
+        let cut = dir.path().join("cut.heic");
+        fs::write(&cut, &right[..200]).unwrap();
+        assert_eq!(add_reference(dir.path(), &cut, "cut").unwrap_err().code, "bad_reference");
+        assert_eq!(fs::read_dir(dir.path().join("references")).unwrap().count(), 4, "nothing unfinished is left");
     }
 
     #[test]

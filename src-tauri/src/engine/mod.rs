@@ -11,7 +11,7 @@ pub mod files;
 mod google;
 pub mod keys;
 mod plan;
-mod rules;
+pub mod rules;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -716,6 +716,10 @@ impl Engine {
             return Err(err("file_gone", "The picture file is not there anymore. It may have been moved or deleted."));
         }
         Ok(path)
+    }
+
+    pub fn version_thumb(&self, version_id: &str) -> Option<PathBuf> {
+        self.read(|db| Ok(store::attempt(db, version_id)?.thumb)).ok().flatten().map(PathBuf::from)
     }
 
     /// Sends what is ready without waiting for the other cards.

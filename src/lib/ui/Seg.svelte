@@ -34,6 +34,7 @@
 		background: none;
 		height: 28px;
 		padding: 0 12px;
+		text-align: center;
 		border-radius: 6px;
 		color: var(--text);
 		white-space: nowrap;

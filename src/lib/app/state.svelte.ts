@@ -13,7 +13,7 @@ import type {
 	Version
 } from '$lib/types/engine';
 
-export type Screen = 'create' | 'board' | 'workflows' | 'settings';
+export type Screen = 'create' | 'board' | 'workflows';
 export type SettingsPage = 'General' | 'Google' | 'Agents' | 'Limits' | 'Notifications';
 
 class Create {
@@ -33,7 +33,10 @@ class App {
 	snap = $state.raw<Snapshot | null>(null);
 	problem = $state('');
 	screen = $state<Screen>('create');
+	/** Settings is open, over whatever is on screen. */
+	settings = $state(false);
 	page = $state<SettingsPage>('General');
+	#before: HTMLElement | null = null;
 	/** Shows only jobs started by this agent, or by "you". */
 	agent = $state('');
 	/** On Create: your pictures with their names, and the tries. Null follows whether a picture is open. */
@@ -50,7 +53,15 @@ class App {
 	/** The list in New job, kept if it is closed. */
 	ideas = $state('');
 	dragging = $state(false);
-	message = $state<{ id: number; text: string; undo?: () => void } | null>(null);
+	/** `done` is about a picture that was saved or copied, and `path` is where it went. */
+	message = $state<{ id: number; text: string; undo?: () => void; done?: boolean; path?: string } | null>(null);
+	/** The picture whose menu is open, and where. */
+	menuFor = $state.raw<{ x: number; y: number; card: Card; v: Version } | null>(null);
+	/** What the Export window is about. */
+	exporting = $state.raw<{ name: string; items: { v: Version; label: string }[] } | null>(null);
+	/** One of our own pictures is being dragged, so the window must not take it as a new file. */
+	#out = false;
+	#back = 0;
 	create = new Create();
 	#undo: string[][] = [];
 	#loading: Promise<void> | null = null;
@@ -62,8 +73,8 @@ class App {
 			this.snap = await connect({
 				changed: () => this.reload(),
 				menu: (id) => this.menu(id),
-				files: (paths) => this.addFiles(paths),
-				dragging: (over) => (this.dragging = over)
+				files: (paths) => this.#out || this.addFiles(paths),
+				dragging: (over) => (this.dragging = over && !this.#out)
 			});
 			this.#defaults();
 			this.applyTheme();
@@ -119,6 +130,37 @@ class App {
 		this.message = { id: Date.now() + Math.random(), text, undo };
 	}
 
+	done(text: string, path?: string) {
+		this.message = { id: Date.now() + Math.random(), text, done: true, path };
+	}
+
+	/* A picture leaves the app */
+	async download(v: Version, name: string) {
+		const saved = await this.run<string[]>('export_pictures', { version_ids: [v.id], name, kind: 'as_made', folder: null });
+		if (saved) this.done('Saved to Downloads', saved[0]);
+	}
+	async copy(v: Version) {
+		if ((await this.run('copy_image', { version_id: v.id })) !== undefined) this.done('Picture copied');
+	}
+	exportCard(card: Card) {
+		this.exporting = {
+			name: card.name,
+			items: card.versions.filter((v) => v.state === 'ready').map((v) => ({ v, label: `Try ${v.number}` }))
+		};
+	}
+	/** The chosen try of each picture that was not turned down. */
+	exportJob(job: Job, cards: Card[]) {
+		this.exporting = { name: job.name, items: cards.map((c) => ({ v: currentOf(c)!, label: c.name })) };
+	}
+	async dragOut(v: Version, name: string) {
+		clearTimeout(this.#back);
+		this.#out = true;
+		await this.run('drag_out', { version_id: v.id, name });
+		/* The window hears about a drop on itself around the same time. */
+		clearTimeout(this.#back);
+		this.#back = window.setTimeout(() => (this.#out = false), 300);
+	}
+
 	board = $derived((this.snap?.jobs ?? []).filter((j) => j.kind === 'board'));
 	sessions = $derived((this.snap?.jobs ?? []).filter((j) => j.kind === 'create'));
 	needsYou = $derived(
@@ -146,12 +188,35 @@ class App {
 	}
 
 	go(screen: Screen) {
+		this.closeSettings(false);
 		this.screen = screen;
 		this.agent = '';
 		this.open = null;
+		this.exporting = null;
+		this.menuFor = null;
+	}
+
+	/** Opens over the screen and anything open on it, on the page last used or the one asked for. */
+	openSettings(page?: SettingsPage) {
+		if (page) this.page = page;
+		if (this.settings) return;
+		this.#before = document.activeElement as HTMLElement | null;
+		this.menuFor = null;
+		this.settings = true;
+	}
+	async closeSettings(back = true) {
+		if (!this.settings) return;
+		/* A field saves when it is left. */
+		(document.activeElement as HTMLElement | null)?.blur();
+		this.settings = false;
+		await tick();
+		if (back) this.#before?.focus({ preventScroll: true });
 	}
 
 	startJob(flow = '') {
+		this.closeSettings(false);
+		this.exporting = null;
+		this.menuFor = null;
 		this.flow = flow;
 		this.newJob = true;
 	}
@@ -161,7 +226,8 @@ class App {
 		else if (id === 'new_job') {
 			this.go('board');
 			this.startJob();
-		} else this.go(id as Screen);
+		} else if (id === 'settings') this.settings ? this.closeSettings() : this.openSettings();
+		else this.go(id as Screen);
 	}
 
 	/* Create */
@@ -223,8 +289,7 @@ class App {
 	async make() {
 		const c = this.create;
 		if (!this.snap?.key.has_key) {
-			this.go('settings');
-			this.page = 'Google';
+			this.openSettings('Google');
 			return;
 		}
 		const base = this.base?.state === 'ready' ? this.base.id : null;
@@ -283,7 +348,7 @@ class App {
 			}
 		}
 		if (added.length) this.addReferences(added);
-		if (failed.length) this.say(failed.length === 1 ? failed[0] : `${failed.length} files could not be opened as pictures. Use JPEG, PNG or WebP files.`);
+		if (failed.length) this.say(failed.length === 1 ? failed[0] : `${failed.length} files could not be opened as pictures. Use JPEG, PNG, WebP or HEIC files.`);
 	}
 
 	addReferences(list: Reference[]) {
@@ -292,7 +357,8 @@ class App {
 		const room = Math.max(0, 14 - this.sent);
 		c.references = [...c.references, ...fresh.slice(0, room)];
 		if (fresh.length > room) this.say('Google takes 14 pictures at most.');
-		if (this.screen !== 'create' || this.open) this.go('create');
+		if (this.screen !== 'create' || this.open || this.settings || this.newJob || this.exporting) this.go('create');
+		this.newJob = false;
 		this.focusPrompt();
 	}
 
@@ -330,6 +396,16 @@ class App {
 		this.open = id;
 	}
 
+	/** Opens one try in the large view, from wherever it was. */
+	openTry(card: Card, v: Version) {
+		const job = this.job(card.job_id);
+		if (job?.kind === 'create') {
+			if (this.create.cardId !== card.id) this.openSession(job);
+			this.create.viewing = v.id;
+		}
+		this.openCard(card.id);
+	}
+
 	async decide(ids: string[], decision: Decision, name: string) {
 		const done = await this.run<Card[]>('decide', { card_ids: ids, decision, reason: null });
 		if (!done) return false;
@@ -356,10 +432,17 @@ class App {
 	saveSettings(change: (s: Settings) => Partial<Settings>): Promise<void> {
 		return (this.#saving = this.#saving.then(async () => {
 			if (!this.snap) return;
-			const c = change(this.snap.settings);
-			await this.run('save_settings', { settings: { ...this.snap.settings, ...c } });
+			const old = this.snap.settings;
+			const c = change(old);
+			const saved = await this.run('save_settings', { settings: { ...old, ...c } });
 			this.applyTheme();
-			if ((c.defaults || c.default_guardrails) && !this.create.cardId) this.#defaults();
+			if (saved === undefined || this.create.cardId) return;
+			/* A new picture being set up follows what changed here, and keeps the rest of its own choices. */
+			if (c.defaults) {
+				const now = Object.entries(c.defaults).filter(([k, v]) => v !== old.defaults[k as keyof typeof old.defaults]);
+				this.create.options = { ...this.create.options, ...Object.fromEntries(now) };
+			}
+			if (c.default_guardrails && c.default_guardrails.join('\n') !== old.default_guardrails.join('\n')) this.create.guardrails = [...c.default_guardrails];
 		}));
 	}
 }

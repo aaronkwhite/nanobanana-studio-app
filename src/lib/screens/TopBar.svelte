@@ -2,7 +2,7 @@
 	import Pause from 'lucide-svelte/icons/pause';
 	import Play from 'lucide-svelte/icons/play';
 	import Sliders from 'lucide-svelte/icons/sliders-horizontal';
-	import { app, type Screen, type SettingsPage } from '$lib/app/state.svelte';
+	import { app, type Screen } from '$lib/app/state.svelte';
 	import { canDecide, clock, jobsWord, pics, usd } from '$lib/app/format';
 	import Mark from '$lib/ui/Mark.svelte';
 	import Pop from '$lib/ui/Pop.svelte';
@@ -27,10 +27,6 @@
 				? 'Paused'
 				: [a.running ? `${jobsWord(a.running)} running` : '', a.waiting ? `${a.waiting} waiting for you` : ''].filter(Boolean).join(', ') || 'Connected';
 
-	function settings(page: SettingsPage) {
-		app.go('settings');
-		app.page = page;
-	}
 	async function check() {
 		for (const b of batches) await app.run('check_batch', { batch_id: b.id });
 	}
@@ -64,7 +60,7 @@
 					<span>{a.name}<br /><span class="small sub">{line(a)}</span></span>
 				</button>
 			{/each}
-			<button class="op" onclick={() => (close(), settings('Agents'))}>{agents.length ? 'Connect another' : 'Connect an agent'}</button>
+			<button class="op" onclick={() => (close(), app.openSettings('Agents'))}>{agents.length ? 'Connect another' : 'Connect an agent'}</button>
 		{/snippet}
 	</Pop>
 	<Pop label="Today" value="about {usd(spend.today)} of {usd(s.limits.everyone_day)}" end width={320} button="tab stat n">
@@ -94,7 +90,7 @@
 				{/if}
 				<div class="acts">
 					{#if batches.length}<button class="b sm" onclick={check}>Check batches now</button>{/if}
-					<button class="b sm" onclick={() => (close(), settings('Limits'))}>Change limits</button>
+					<button class="b sm" onclick={() => (close(), app.openSettings('Limits'))}>Change limits</button>
 				</div>
 			</div>
 		{/snippet}
@@ -103,7 +99,7 @@
 	<button class="tab ic" aria-label={s.paused ? 'Resume' : 'Pause all'} title={s.paused ? 'Resume' : 'Pause all'} onclick={() => app.run('set_paused', { paused: !s.paused })}>
 		{#if s.paused}<Play size={16} strokeWidth={1.75} />{:else}<Pause size={16} strokeWidth={1.75} />{/if}
 	</button>
-	<button class="tab ic" aria-label="Settings" title="Settings" aria-current={app.screen === 'settings' ? 'page' : undefined} onclick={() => app.go('settings')}><Sliders size={16} strokeWidth={1.75} /></button>
+	<button class="tab ic" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => app.openSettings()}><Sliders size={16} strokeWidth={1.75} /></button>
 </nav>
 {#if s.paused || app.snap?.offline}
 	<div class="strip" role="status">
@@ -120,10 +116,9 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 0 12px 0 84px;
+		padding: 0 12px 0 96px;
 		position: relative;
 		z-index: 20;
-		box-shadow: 0 1px 0 var(--glass-edge);
 	}
 	.logo {
 		display: grid;
@@ -156,6 +151,10 @@
 	.top :global(.stat) {
 		font-weight: 400;
 		padding: 0 10px;
+	}
+	/* Stronger than the usual gray, because a picture's colors can be behind it */
+	.top :global(.stat .m) {
+		color: color-mix(in srgb, var(--text) 86%, transparent);
 	}
 	.top .ic {
 		width: 32px;
@@ -216,6 +215,8 @@
 		gap: 6px;
 	}
 	.strip {
+		position: relative;
+		z-index: 19;
 		flex: none;
 		display: flex;
 		align-items: center;

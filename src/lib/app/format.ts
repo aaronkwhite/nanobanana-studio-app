@@ -6,6 +6,10 @@ export const pics = (n: number) => `${n} picture${n === 1 ? '' : 's'}`;
 export const jobsWord = (n: number) => `${n} job${n === 1 ? '' : 's'}`;
 export const who = (a: Actor) => (a.kind === 'you' ? 'you' : a.name);
 
+/** A name as it ends up on disk, the same as in rules.rs. */
+export const fileName = (text: string) =>
+	[...text.replace(/[/\\:*?"<>|\p{Cc}]/gu, ' ').split(/\s+/).filter(Boolean).join(' ').replace(/^[. ]+|[. ]+$/g, '')].slice(0, 80).join('').trim() || 'Picture';
+
 export function clock(iso: string | null): string {
 	if (!iso) return '';
 	const d = new Date(iso);

@@ -4,6 +4,15 @@
  * to focus in it, best first: data-home="[data-prompt], h1".
  */
 export function keepFocus() {
+	/* The focus ring is for people who move around with the keyboard, not after a click. */
+	const root = document.documentElement;
+	const keys = (e: KeyboardEvent) => {
+		const menu = e.key.startsWith('Arrow') && (e.target as HTMLElement).closest?.('.pop, [role=menu]');
+		if (e.key === 'Tab' || menu) root.dataset.keys = '';
+	};
+	const mouse = () => delete root.dataset.keys;
+	addEventListener('keydown', keys, true);
+	addEventListener('pointerdown', mouse, true);
 	let last: HTMLElement | null = null;
 	let homes: HTMLElement[] = [];
 	const seen = (e: FocusEvent) => {
@@ -30,6 +39,8 @@ export function keepFocus() {
 	document.addEventListener('focusin', seen);
 	return () => {
 		watch.disconnect();
+		removeEventListener('keydown', keys, true);
+		removeEventListener('pointerdown', mouse, true);
 		document.removeEventListener('focusin', seen);
 	};
 }
