@@ -7,6 +7,7 @@
 	import { app } from '$lib/app/state.svelte';
 	import { clock, currentOf, day, isHeld } from '$lib/app/format';
 	import Hex from '$lib/ui/Hex.svelte';
+	import { picture } from '$lib/ui/picture';
 	import Thumb from '$lib/ui/Thumb.svelte';
 	import type { Job } from '$lib/types/engine';
 
@@ -60,6 +61,7 @@
 					aria-label={open ? undefined : `${j.name}. ${s.text}`}
 					title={open ? j.name : `${j.name}. ${s.text}`}
 					onclick={() => app.openSession(j)}
+					use:picture={{ card: j.cards[0], v: currentOf(j.cards[0]) }}
 				>
 					<span class="pic" class:bad={s.bad}>
 						{#if s.icon === 'busy'}<Hex size={18} />{:else if thumb}<Thumb path={thumb} />{:else if s.icon === 'stop'}<Pause size={16} strokeWidth={1.75} />{:else}<Alert size={16} strokeWidth={1.75} />{/if}

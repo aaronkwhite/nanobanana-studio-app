@@ -3,6 +3,7 @@
 	import { app } from '$lib/app/state.svelte';
 	import { about, canDecide, clock, currentOf, isHeld, pics, ratio, usd, who } from '$lib/app/format';
 	import { morph } from '$lib/ui/motion';
+	import { picture } from '$lib/ui/picture';
 	import Pop from '$lib/ui/Pop.svelte';
 	import Thumb from '$lib/ui/Thumb.svelte';
 	import Sure from '$lib/ui/Sure.svelte';
@@ -57,7 +58,7 @@
 	{#if show.length}
 		<div class="pics" class:one={show.length === 1} class:row>
 			{#each cells as c (c.id)}
-				<button data-card={c.id} aria-label="Open {c.name}" onclick={(e) => open(e, c)}>
+				<button data-card={c.id} aria-label="Open {c.name}" onclick={(e) => open(e, c)} use:picture={{ card: c, v: currentOf(c) }}>
 					<Thumb path={currentOf(c)?.thumb} fit={show.length === 1 && tall(c) ? 'contain' : 'cover'} />
 				</button>
 			{/each}
@@ -67,7 +68,7 @@
 	<div class="body">
 		<div class="head">
 			{#if mini}
-				<button class="mini" data-card={mini.id} aria-label="Open {mini.name}" onclick={(e) => open(e, mini, kept.length ? kept : withPicture)}><Thumb path={currentOf(mini)?.thumb} /></button>
+				<button class="mini" data-card={mini.id} aria-label="Open {mini.name}" onclick={(e) => open(e, mini, kept.length ? kept : withPicture)} use:picture={{ card: mini, v: currentOf(mini) }}><Thumb path={currentOf(mini)?.thumb} /></button>
 			{/if}
 			<div class="words">
 				<h3 class="name" title={job.name}>{job.name}</h3>
@@ -103,6 +104,7 @@
 								app.openCard(withPicture[0].id, withPicture.map((c) => c.id));
 							}}>See all {pics(withPicture.length)}</button
 						>
+						<button class="op" onclick={() => (close(), app.exportJob(job, kept.length ? kept : withPicture))}>Export pictures</button>
 					{/if}
 					{#if waitingBatch && job.column !== 'todo'}
 						<button class="op" onclick={() => (close(), app.run('send_batch_now', { job_id: job.id }))}>Send what’s ready</button>

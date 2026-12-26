@@ -3,6 +3,7 @@
 	import { app } from '$lib/app/state.svelte';
 	import { clock, modelName, usd } from '$lib/app/format';
 	import Hex from '$lib/ui/Hex.svelte';
+	import { picture } from '$lib/ui/picture';
 	import Thumb from '$lib/ui/Thumb.svelte';
 	import type { Card, Note, Version } from '$lib/types/engine';
 
@@ -17,11 +18,23 @@
 	);
 	const says = (v: Version) => (v.kind === 'upscale' ? `Enlarged to ${v.options.size}` : v.ask === card.prompt ? 'The prompt as written' : v.ask);
 	const before = $derived(current && tries.some((x) => x.state === 'ready' && x.number < current.number));
+	/** A long prompt is cut short, or it pushes the tries out of sight. Holds the card whose prompt is shown whole. */
+	let whole = $state('');
+	const short = $derived(whole !== card.id);
+	let text = $state<HTMLElement>();
+	let height = $state(0);
+	let long = $state(false);
+	$effect(() => {
+		card.prompt;
+		height;
+		if (text && short) long = text.scrollHeight > text.clientHeight + 1;
+	});
 </script>
 
 <section class="copy">
 	<h2 class="lab"><span>Prompt</span><span>{modelName(app.snap?.models ?? [], made.model)}, {made.size}, {made.shape}</span></h2>
-	<p>{card.prompt || card.idea}</p>
+	<p class="prompt" class:short bind:this={text} bind:clientHeight={height}>{card.prompt || card.idea}</p>
+	{#if long}<button class="more small" aria-expanded={!short} onclick={() => (whole = short ? card.id : '')}>{short ? 'Show all' : 'Show less'}</button>{/if}
 	{#if card.guardrails.length}<p class="m rules">Guardrails: {card.guardrails.join('. ')}.</p>{/if}
 </section>
 {#if card.references.length}
@@ -36,7 +49,7 @@
 		<div class="tries" role="group" aria-label="Tries">
 			{#each all as { v, note } (v?.id ?? note?.id)}
 				{#if v}
-					<button aria-current={v.id === current?.id ? 'true' : undefined} disabled={readyOnly && v.state !== 'ready'} onclick={() => pick(v)}>
+					<button aria-current={v.id === current?.id ? 'true' : undefined} disabled={readyOnly && v.state !== 'ready'} onclick={() => pick(v)} use:picture={{ card, v }}>
 						<span class="pic">
 							{#if v.state === 'making'}<Hex size={18} />{:else if v.state === 'ready'}<Thumb path={v.thumb} />{:else}<Alert size={16} strokeWidth={1.75} />{/if}
 						</span>
@@ -71,6 +84,24 @@
 		color: var(--muted);
 		padding-bottom: 4px;
 	}
+	.prompt.short {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 4;
+		line-clamp: 4;
+		overflow: hidden;
+	}
+	.more {
+		padding: 4px 0;
+		border: 0;
+		background: none;
+		color: var(--muted);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+	.more:hover {
+		color: var(--text);
+	}
 	.rules {
 		padding-top: 6px;
 	}
@@ -90,7 +121,7 @@
 		gap: 2px;
 		margin: 0 -8px;
 	}
-	button {
+	.tries button {
 		display: grid;
 		grid-template-columns: 72px minmax(0, 1fr);
 		gap: 10px;
@@ -101,10 +132,10 @@
 		background: none;
 		width: 100%;
 	}
-	button:hover:not(:disabled) {
+	.tries button:hover:not(:disabled) {
 		background: var(--glass-hover);
 	}
-	button[aria-current] {
+	.tries button[aria-current] {
 		background: var(--sel);
 	}
 	.pic {
@@ -138,7 +169,7 @@
 		color: var(--muted);
 	}
 	@media (max-width: 1100px) {
-		button {
+		.tries button {
 			grid-template-columns: 54px minmax(0, 1fr);
 			gap: 8px;
 		}

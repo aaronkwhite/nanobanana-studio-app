@@ -66,15 +66,15 @@ Transparency tells you something floats. If it does not float, it is solid.
 
 | Surface | How |
 |---|---|
-| Top bar | The Mac's own window material, so the desktop shows through. Solid in a browser. |
+| Top bar | No bar of its own and no line under it. On Create the picture's colors run up behind it to the top of the window, with no edge or shade between them. Elsewhere it is the page's own background. |
 | On Create: the picture list, the tries, the prompt box, status and failure notes | `.glass.float` over the picture's own colors |
 | In the large view: the row of actions and the box you write in | `.glass.float` over the dark stage |
-| Menus and the New job dialog | `.glass.float` over the screen |
-| Board lanes, cards, settings, workflows, the details panel | Solid, always |
+| Menus and the dialogs: New job, Export, Settings | `.glass.float` over the screen |
+| Board lanes, cards, workflows, the details panel | Solid, always |
 
 Glass is `--glass` with a 28 px blur and 1.7 saturation, a 1 px `--glass-edge`, a light top edge and `--shadow`. Where there is a lot to read (menus, New job, notes over a picture, the prompt box while you type) it is `--glass-strong`.
 
-**The room takes the picture's light.** On Create, a very soft, blurred copy of the picture fills the space behind it, at 14% in light and 55% in dark (`--ambient`). More than that turns the light room gray. It is the only colored background in the app, and it always comes from the user's own picture.
+**The room takes the picture's light.** On Create, a very soft, blurred copy of the picture fills the space behind it, at 14% in light and 55% in dark (`--ambient`). More than that turns the light room gray. In dark, a very bright picture is held at `--cap` (#5e5e5e) across the whole room, never in a band, so the top bar stays readable. It is the only colored background in the app, and it always comes from the user's own picture.
 
 **Reduce Transparency** makes every surface solid and turns the room's color off. The Mac's web view does not pass this setting on, so the app asks the Mac and sets `data-solid`. **Increase Contrast** makes every line `--line-strong`.
 
@@ -101,7 +101,7 @@ Prices, counts and times use figures of equal width, so they do not jitter. Sent
 - Corners: buttons and fields 7, small pictures 5 to 8, list rows 9, cards 10, lanes 12, floating things 14. A large picture has square corners, because it is the work.
 - Shadows only on things that float.
 - Smallest window 960 by 640. Under 1100 wide the side panels and lanes get narrower and the prompt box drops words from its buttons. All five lanes stay in view.
-- The top bar is 52 px high and drags the window. It keeps 84 px at the left clear for the window buttons, and the large view keeps 88.
+- The top bar is 52 px high and drags the window. It keeps 96 px at the left clear for the window buttons, which sit on the bar's middle line, and the large view keeps 88.
 
 ## Screens
 
@@ -120,6 +120,7 @@ Prices, counts and times use figures of equal width, so they do not jitter. Sent
 - **The prompt box**, bottom, at most 840 px. The words first, then the choices: change this try or edit the prompt, reference, guardrails, shape, size, model. The last row has the reason for the price, Now and Batch with both prices, Another try with its price, and Make it with its price. The room above it is measured, so a long prompt makes the picture smaller and does not cover it.
 - After the first picture the box asks "What should change?", because that is nearly always the next step. Make it stays off until there are words. Another try sends the same words once more.
 - While a try is being made, the last picture stays behind it, blurred, with "Making try 4" and what was asked. With no picture yet, an empty frame holds the shape. The next change can be typed, and sent once the picture is there.
+- Download, Copy and Export lie on the picture, in its own top right corner. They are the only things that may cover it.
 - A failure says what happened. The box keeps what was asked, still as a change to the same try, so Make it never sends something else. Edit it goes to the box. Try again, with its cost, is there only if the same words can work. When Google blocked the picture they have to change, so it is not.
 - Stopped at a limit: a note says which one, with Go ahead and the cost.
 
@@ -134,25 +135,35 @@ Prices, counts and times use figures of equal width, so they do not jitter. Sent
 - One picture waiting: its name under the job's name, then Reject, and Approve with its price. More than one: a large picture and two small ones, and "Review 3 pictures", which opens them large.
 - Stopped at a limit: the card says which one, with "Go ahead" and the cost. At a daily limit it also says that it goes on tomorrow. Only a person can press it.
 - Something went wrong: the card says what, with Drop it and Try again and the cost. Pictures that may have been charged are never tried again together with ones that only failed; the card counts them apart. A picture Google blocked has Edit prompt, which opens it large with its prompt ready to change, and the new try stays in the job.
+- "Export pictures" is in the menu of a job, for every picture in it that was not turned down.
 - Cancel job, Delete job and deleting a workflow ask once more in the same menu, with one sentence on what is kept. Cancelled pictures can be brought back from the menu.
 - Making shows the newest picture, what is being made, "5 of 12 made" with a bar, and the cost so far.
 - Job names take up to two lines on a card, then an ellipsis. The full name shows on hover.
 - Done is compact: a small picture, the name, what was saved, the cost.
-- A To do card starts with its button or by dragging it to Making. That is the only drag, because every other lane reflects something that really happened.
+- A To do card starts with its button or by dragging it to Making. That is the only drag between lanes, because every other lane reflects something that really happened.
 - Before the first job, each lane says in one sentence what it is for.
 
 **New job.** One picture on each line, a workflow with its steps in one sentence, a model, Now or Batch. Then the count, the cost, and the cost if everything is approved. Add to To do, or Start now.
 
 **Large view.** Takes the whole window. The picture on a dark stage in both looks, then the actions, then a strip of small pictures of everything else you opened it with, each with a word on its state.
 
-- The actions are the ones the owner asked for, in this order: Fix, Another try with its price, Back to the prompt, Back to the agent (when one started it), Note, Use as reference. Show in Finder, Save a copy and Copy picture are under More.
+- The actions are the ones the owner asked for, in this order: Fix, Another try with its price, Back to the prompt, Back to the agent (when one started it), Note, Use as reference. Then a button for Show in Finder. Download, Copy and Export are in the bar at the top, before Zoom in and Hide details.
+- **Clicking the picture** zooms in where you clicked, up to full size and at least twice as large as it fits. Clicking again goes back. Zoomed in, holding and moving the mouse moves the picture. **Clicking beside the picture** closes, and so do Escape and the X. With a text field open, clicking beside it does nothing, so no words are lost. The second half of a double click never counts.
 - Details on the right, 340 px: name and state, prompt, guardrails, tries and notes, and History with costs, closed until asked for. They can be hidden. The decision stays, in a bar at the bottom.
 - The decision is at the lower right with one sentence on what approving does and costs. After it, the next waiting thing opens. After the last one the view closes.
 - An agent's request opens here too, with its whole text and pictures, until when it is open, and Decline and Allow once.
 
+**Taking a picture out.** The same everywhere, and it never costs anything.
+
+- **Download** saves the picture on screen to Downloads at once, as it was made, under its own name. **Copy** puts it on the clipboard. Nothing is ever written over: a second one gets a number.
+- **Export** is a window, 560 wide, for several pictures or another file type. All are chosen at first, in three columns with a yellow check. Then the file type (As made, PNG, JPEG), one name with the resulting file names under it, and the folder. From a picture it holds that picture's tries, from a job the chosen try of each picture.
+- **Right click** on any finished picture: Download, Copy, Export, then Use as reference, Open large, Show in Finder.
+- **Drag** any finished picture out into Finder or another app, except while it is zoomed in. It goes as a copy, under its own name.
+- Afterwards a glass bar with a check, 66 px from the top, says "Saved to Downloads" with Show in Finder, or "Picture copied".
+
 **Workflows.** A list on the left. On the right the workflow is drawn in the same five lanes as the Board, one step in each, with its number, main settings and cost, so it is clear where a job will go. An empty lane has a dashed button to add its step. Under it one sentence adds up the cost, then the chosen step's settings, then the jobs on it now. Built-in ones are duplicated to be changed, so their settings are plain words, not fields.
 
-**Settings.** A list on the left: General, Google, Agents, Limits, Notifications. On each page the name is on the left and the control on the right, at most 760 wide. Limits show what was spent today beside them. Connecting an agent shows the exact lines to be added and to which file, before anything is written.
+**Settings.** A dialog over the screen you are on, 820 by 640 or as much as fits, never a screen of its own. The X, Escape, a click outside and Command comma close it, and you are where you were. A list on the left: General, Google, Agents, Limits, Notifications. The page's name and the X stay in place while the page scrolls. The name of each setting is on the left and the control on the right. About is the last part of General: version, Buy Me a Coffee and the fine print. Limits show what was spent today beside them. Connecting an agent shows the exact lines to be added and to which file, before anything is written.
 
 ## Motion
 
@@ -168,8 +179,8 @@ Motion shows where something came from or went. Leave it out everywhere else.
 | A job changes lane | The card glides there and the others close the gap, all in one step | 280 ms |
 | The progress bar | Grows by one picture | 300 ms |
 | Menu | Slides 6 px from its button, down or up, whichever has room | 160 ms |
-| New job dialog | Rises 10 px while the screen dims | 200 ms |
-| Message bar | Rises 8 px | 180 ms |
+| New job and Export windows | Rises 10 px while the screen dims | 200 ms |
+| Message bar | Rises 8 px, or comes down 8 px at the top when a picture was saved or copied | 180 ms |
 | Change screen | Fades. No sliding. | 120 ms |
 | Hover, press | Color 130 to 150 ms. A held button goes to 97% size in 100 ms. | |
 | Work happening now | The line around the hexagon, one turn in 1.5 seconds | loops |
@@ -197,24 +208,25 @@ Approving can spend money, so these rules are part of the design.
 
 | Key | Does |
 |---|---|
-| Command 1, 2, 3 and comma | Create, Board, Workflows, Settings |
+| Command 1, 2, 3 | Create, Board, Workflows |
+| Command comma | Open or close Settings |
 | Command N, Shift Command N | New picture, new job |
 | Return, Shift Return | In the prompt box: make it, new line |
 | Command Return | Send a change or a note, start the job |
 | Command Z | Undo the last decision. In a text field, typing only. |
-| Arrows | Move between tries, or between pictures in the large view. At 100% they move around the picture. |
+| Arrows | Move between tries, or between pictures in the large view. Zoomed in, they move around the picture. |
 | A, R, F, N | Approve, reject, change, add a note, in the large view |
-| Z | Fit or 100% |
+| Z | Zoom in, or fit |
 | V, held | The try before |
-| Command C | Copy the picture in the large view |
-| Escape | Close the menu, then the open field, then the large view |
+| Command S, C, E | Download, copy or export the picture on Create, in the large view or in its menu. Chosen text is copied before the picture. |
+| Escape | Close Settings or another dialog, the menu, then the open field, then the large view |
 
 Single letters do nothing while typing or with another key held, and Settings can turn them off.
 
 ## Accessibility
 
 - Everything works from the keyboard. The large view and dialogs keep focus inside, and closing returns it to where it was. When a button goes away or turns off, focus moves to the nearest area around it that has `data-home`, which names what to focus there (`src/lib/ui/focus.ts`).
-- The focus ring is 2 px with a 2 px gap in the text color, white on the dark stage.
+- The focus ring is 2 px with a 2 px gap in the text color, white on the dark stage. It shows once someone moves with Tab, or with arrows in a menu, and goes away at the next click. Text fields always show it.
 - Buttons on cards say which picture they mean: "Approve BWO Nymph".
 - The large view opens with focus on the name, which reads out its state and position.
 - Messages are announced. Click areas are at least 28 px high, normally 32. The exceptions are the small remove buttons on references and guardrails, at 20.

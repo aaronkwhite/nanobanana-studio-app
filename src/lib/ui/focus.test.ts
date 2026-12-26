@@ -36,3 +36,15 @@ it('leaves focus alone when it has already moved', async () => {
 	expect(document.activeElement?.id).toBe('b');
 	stop();
 });
+it('shows the focus ring after Tab, not after Escape or a click', () => {
+	const stop = keepFocus();
+	const ring = () => 'keys' in document.documentElement.dataset;
+	const key = (k: string) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+	key('Escape');
+	expect(ring()).toBe(false);
+	key('Tab');
+	expect(ring()).toBe(true);
+	document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+	expect(ring()).toBe(false);
+	stop();
+});

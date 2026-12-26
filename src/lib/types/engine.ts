@@ -94,6 +94,8 @@ export interface Version {
 	asked_by: Actor;
 	created_at: string;
 }
+/** The type of an exported file. */
+export type FileType = 'as_made' | 'png' | 'jpeg';
 export interface Reference {
 	id: string;
 	name: string;

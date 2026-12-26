@@ -1,18 +1,24 @@
 //! The few things only the Mac itself can do. All of it does nothing where there is no Mac to ask, like in tests.
 
+use std::cell::Cell;
 use std::ffi::c_void;
+use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use block2::RcBlock;
 use objc2::ffi::class_addMethod;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{sel, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSPasteboard, NSPasteboardTypePNG, NSWorkspace};
-use objc2_foundation::{NSActivityOptions, NSBundle, NSData, NSError, NSProcessInfo, NSString};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSPasteboard, NSPasteboardTypePNG,
+    NSView, NSWorkspace,
+};
+use objc2_foundation::{NSActivityOptions, NSArray, NSBundle, NSData, NSError, NSPoint, NSProcessInfo, NSRect, NSString, NSURL};
 use objc2_user_notifications::{UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSettings, UNUserNotificationCenter};
 use objc2_web_kit::WKWebView;
+use tokio::sync::oneshot::Sender;
 
 pub fn reduce_transparency() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
@@ -23,6 +29,79 @@ pub fn copy_png(png: &[u8]) -> bool {
     board.clearContents();
     // SAFETY: the type is a constant from AppKit.
     board.setData_forType(Some(&NSData::with_bytes(png)), unsafe { NSPasteboardTypePNG })
+}
+
+struct Drag {
+    page: Retained<NSView>,
+    ended: Cell<Option<Sender<()>>>,
+}
+
+define_class!(
+    /// What the Mac asks while a picture is dragged out.
+    // SAFETY: NSObject has no rules for its subclasses, and this one has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NanaStudioDragSource"]
+    #[ivars = Drag]
+    struct DragSource;
+
+    unsafe impl NSObjectProtocol for DragSource {}
+
+    unsafe impl NSDraggingSource for DragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn allowed(&self, _: &NSDraggingSession, _: NSDraggingContext) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn ended(&self, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
+            // The drag took the release of the button for itself. Without one the page misses the next press. It is far
+            // outside, so it is not a click on anything.
+            let page = &self.ivars().page;
+            if let Some(up) = page.window().and_then(|w| mouse(NSEventType::LeftMouseUp, NSPoint::new(-50.0, -50.0), w.windowNumber())) {
+                page.mouseUp(&up);
+            }
+            if let Some(ended) = self.ivars().ended.take() {
+                let _ = ended.send(());
+            }
+        }
+    }
+);
+
+fn mouse(kind: NSEventType, at: NSPoint, window: isize) -> Option<Retained<NSEvent>> {
+    let now = NSProcessInfo::processInfo().systemUptime();
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(kind, at, NSEventModifierFlags::empty(), now, window, None, 0, 1, 1.0)
+}
+
+/// The web page inside a window's view.
+fn page_in(view: &NSView) -> Option<Retained<NSView>> {
+    view.subviews().iter().find_map(|v| if v.downcast_ref::<WKWebView>().is_some() { Some(v) } else { page_in(&v) })
+}
+
+/// Starts dragging a file out of the window, with a small picture under the pointer. `ended` hears when it is let go, and
+/// is dropped when nothing was started.
+///
+/// # Safety
+/// `view` has to be a live NSView of the window.
+pub unsafe fn drag_file(view: *mut c_void, file: &Path, picture: &[u8], ended: Sender<()>) {
+    let Some(main) = MainThreadMarker::new() else { return };
+    // The button may be up again by now, and a drag without it would stick to the pointer.
+    if NSEvent::pressedMouseButtons() & 1 == 0 {
+        return;
+    }
+    let view: &NSView = &*view.cast();
+    let (Some(window), Some(picture)) = (view.window(), NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(picture))) else { return };
+    let (at, size) = (window.mouseLocationOutsideOfEventStream(), picture.size());
+    let Some(event) = mouse(NSEventType::LeftMouseDragged, at, window.windowNumber()) else { return };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
+    let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&*url));
+    let Some(content) = window.contentView() else { return };
+    let Some(page) = page_in(&content) else { return };
+    let place = content.convertPoint_fromView(at, None);
+    let frame = NSRect::new(NSPoint::new(place.x - size.width / 2.0, place.y - size.height / 2.0), size);
+    item.setDraggingFrame_contents(frame, Some(&picture));
+    let source: Retained<DragSource> = msg_send![super(DragSource::alloc(main).set_ivars(Drag { page, ended: Cell::new(Some(ended)) })), init];
+    content.beginDraggingSessionWithItems_event_source(&NSArray::from_retained_slice(&[item]), &event, ProtocolObject::from_ref(&*source));
 }
 
 /// Keeps the Mac from falling asleep by itself. Dropping it lets go.

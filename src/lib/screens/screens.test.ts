@@ -2,14 +2,18 @@ import { vi, it, expect, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import { app } from '$lib/app/state.svelte';
 import { call, connect } from '$lib/app/backend';
-import { stepCost } from '$lib/app/format';
+import { fileName, stepCost } from '$lib/app/format';
 import { createMock } from '$lib/dev/mock';
 import Workflows from '$lib/screens/Workflows.svelte';
 import NewJob from '$lib/screens/NewJob.svelte';
 import Large from '$lib/screens/Large.svelte';
 import JobCard from '$lib/screens/JobCard.svelte';
 import Create from '$lib/screens/Create.svelte';
-vi.mock('$lib/app/backend', () => ({ call: vi.fn(), connect: vi.fn(), setWindowTheme: vi.fn(), fileUrl: (p: string) => p ?? '', pickFolder: vi.fn(), pickImages: vi.fn(), pickSave: vi.fn() }));
+import Export from '$lib/screens/Export.svelte';
+import Settings from '$lib/screens/Settings.svelte';
+import KeyForm from '$lib/screens/KeyForm.svelte';
+import PictureMenu from '$lib/screens/PictureMenu.svelte';
+vi.mock('$lib/app/backend', () => ({ call: vi.fn(), connect: vi.fn(), setWindowTheme: vi.fn(), fileUrl: (p: string) => p ?? '', pickFolder: vi.fn(), pickImages: vi.fn(), appVersion: async () => '1.2.3' }));
 (globalThis as any).matchMedia = () => ({ matches: true });
 (Element.prototype as any).animate ??= () => ({ finished: Promise.resolve(), cancel() {}, onfinish: null });
 (globalThis as any).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
@@ -26,7 +30,7 @@ beforeEach(async () => {
     return r as never;
   });
   vi.mocked(connect).mockImplementation(async () => (await engine.call('snapshot', {})) as never);
-  await app.start(); app.freshPicture(); app.message = null; app.open = null;
+  await app.start(); app.freshPicture(); app.message = null; app.open = null; app.exporting = null; app.menuFor = null;
 });
 afterEach(async () => { cleanup(); await wait(80); });
 
@@ -220,4 +224,127 @@ it('a job an agent only asked about is not counted twice', () => {
   const s = structuredClone(app.snap!); const before = app.needsYou;
   const j = s.jobs.find((x) => x.kind === 'board' && x.column === 'done')!; j.column = 'needs_you'; j.cards.forEach((c) => (c.state = 'done')); app.snap = s;
   expect(app.needsYou).toBe(before);
+});
+it('a long prompt is cut short, so the tries stay in sight', async () => {
+  const tall = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(1600);
+  const j = app.sessions.find((x) => x.cards[0]?.versions.length === 3)!;
+  app.openSession(j); const r = render(Create); await wait(20);
+  const p = r.container.querySelector('.prompt')!;
+  expect(p.classList.contains('short')).toBe(true);
+  await fireEvent.click(r.getByText('Show all'));
+  expect(p.classList.contains('short')).toBe(false);
+  await fireEvent.click(r.getByText('Show less'));
+  expect(p.classList.contains('short')).toBe(true);
+  tall.mockRestore();
+});
+const three = () => app.sessions.find((x) => x.cards[0]?.versions.filter((v) => v.state === 'ready').length === 3)!;
+it('download saves the picture on screen under its own name', async () => {
+  const j = three(); app.openSession(j); const r = render(Create); await wait(20);
+  await fireEvent.click(r.getByText('Download')); await wait(20);
+  expect(sent('export_pictures')[0][1]).toEqual({ version_ids: [j.cards[0].versions.at(-1)!.id], name: j.cards[0].name, kind: 'as_made', folder: null });
+  await waitFor(() => expect(app.message).toMatchObject({ text: 'Saved to Downloads', done: true })); expect(app.message!.path).toBeTruthy();
+});
+it('a failed download does not say it was saved', async () => {
+  hook.export_pictures = async () => { throw { code: 'disk', message: 'No room' }; };
+  await app.download(three().cards[0].versions[0], 'x');
+  expect(app.message?.done).toBeFalsy();
+});
+it('command C copies the picture, but chosen text first', async () => {
+  app.openSession(three()); const r = render(Create); await wait(20);
+  const box = r.getByLabelText('Add a note') as HTMLInputElement;
+  await fireEvent.input(box, { target: { value: 'warmer' } }); box.setSelectionRange(0, 6);
+  await fireEvent.keyDown(box, { key: 'c', metaKey: true }); expect(sent('copy_image').length).toBe(0);
+  box.setSelectionRange(6, 6);
+  await fireEvent.keyDown(box, { key: 'c', metaKey: true }); await wait(20); expect(sent('copy_image').length).toBe(1);
+});
+it('export sends what is chosen, in order', async () => {
+  const c = three().cards[0]; app.exportCard(c); const r = render(Export); await wait(20);
+  const ready = c.versions.filter((v) => v.state === 'ready');
+  await fireEvent.click(r.getByLabelText('Try 2')); await fireEvent.click(r.getByText('PNG'));
+  await fireEvent.input(r.getByLabelText(/File name/), { target: { value: 'Card: front' } });
+  expect(r.container.textContent).toContain('Card front 1.png, Card front 2.png');
+  await fireEvent.click(r.getByText('Export 2 pictures')); await waitFor(() => expect(app.exporting).toBeNull());
+  expect(sent('export_pictures')[0][1]).toEqual({ version_ids: [ready[0].id, ready[2].id], name: 'Card: front', kind: 'png', folder: null });
+  expect(app.message!.text).toBe('2 pictures saved to Downloads');
+});
+it('export needs a picture', async () => {
+  app.exportCard(three().cards[0]); const r = render(Export); await fireEvent.click(r.getByText('Select none'));
+  expect((r.getByText('Export 0 pictures') as HTMLButtonElement).disabled).toBe(true);
+});
+it('right click opens the menu for that try, and keys stay in it', async () => {
+  const j = three(); app.openSession(j); const r = render(Create); await wait(20);
+  await fireEvent.contextMenu(r.container.querySelectorAll('.tries button')[0]);
+  expect(app.menuFor!.card.id).toBe(j.cards[0].id);
+  const m = render(PictureMenu, app.menuFor!); await fireEvent.keyDown(m.container.querySelector('[role=menu]')!, { key: 's', metaKey: true }); await wait(20);
+  expect(sent('export_pictures').length).toBe(1); expect(app.menuFor).toBeNull();
+});
+it('dragging a picture out starts once and is not a click', async () => {
+  app.openSession(three()); const r = render(Create); await wait(20); const shot = r.container.querySelector('.shot')!;
+  await fireEvent(shot, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+  for (const x of [12, 30, 60]) await fireEvent(window, new MouseEvent('pointermove', { clientX: x, clientY: 10 }));
+  await fireEvent.click(shot, { detail: 1 }); await wait(20);
+  expect(sent('drag_out').length).toBe(1); expect(app.open).toBeNull();
+});
+it('file names are cleaned the way the engine does it', () => {
+  expect(fileName(' a/b: "c"  d. ')).toBe('a b c d'); expect(fileName('...')).toBe('Picture');
+});
+it('clicking the picture zooms and clicking beside it closes, but not over a text field', async () => {
+  const j = three(); app.openSession(j); app.openCard(j.cards[0].id); const r = render(Large); await wait(30);
+  const click = async (el: Element, detail = 1) => { await fireEvent(el, new MouseEvent('pointerdown', { bubbles: true })); await fireEvent.click(el, { detail }); };
+  const area = r.container.querySelector('.area')!; const img = () => r.container.querySelector('[data-large]')!;
+  await click(img(), 2); expect(area.classList.contains('zoom')).toBe(false);
+  await click(img()); expect(area.classList.contains('zoom')).toBe(true);
+  await click(img()); expect(area.classList.contains('zoom')).toBe(false);
+  await fireEvent.click(r.getByLabelText('Note')); await click(area); expect(app.open).toBe(j.cards[0].id);
+  await fireEvent.click(r.getByText('Cancel')); await click(area); await wait(20); expect(app.open).toBeNull();
+});
+it('control and a click opens the menu only, and a press beside the menu only closes it', async () => {
+  app.openSession(three()); const r = render(Create); await wait(20); const shot = r.container.querySelector('.shot')!;
+  await fireEvent.contextMenu(shot, { ctrlKey: true }); await fireEvent.click(shot, { ctrlKey: true, detail: 1 });
+  expect(app.menuFor).toBeTruthy(); expect(app.open).toBeNull();
+  const m = render(PictureMenu, app.menuFor!); await fireEvent(shot, new MouseEvent('pointerdown', { bubbles: true })); m.unmount();
+  await fireEvent.click(shot, { detail: 1 }); expect(app.menuFor).toBeNull(); expect(app.open).toBeNull();
+  await fireEvent(shot, new MouseEvent('pointerdown', { bubbles: true })); await fireEvent.click(shot, { detail: 1 }); await wait(20);
+  expect(app.open).toBe(app.session!.id);
+});
+it('a new job never opens behind the export window', () => {
+  app.exportCard(three().cards[0]); app.startJob(); expect(app.exporting).toBeNull(); app.newJob = false;
+});
+it('settings opens over the screen, and closing goes back to the same place', async () => {
+  app.go('board'); const b = document.body.appendChild(document.createElement('button')); b.focus();
+  app.menu('settings'); expect(app.settings).toBe(true); expect(app.screen).toBe('board');
+  const r = render(Settings); await wait(20); expect(document.activeElement).toBe(r.getByRole('dialog'));
+  await fireEvent.keyDown(window, { key: 'Escape' }); expect(app.settings).toBe(false); expect(document.activeElement).toBe(b);
+  app.menu('settings'); app.menu('settings'); expect(app.settings).toBe(false);
+  app.openSettings('Limits'); app.go('create'); expect(app.settings).toBe(false); b.remove(); app.page = 'General';
+});
+it('only a click that began outside closes settings', async () => {
+  app.openSettings(); const r = render(Settings); const veil = r.container.querySelector('.veil')!;
+  await fireEvent.pointerDown(r.getByRole('dialog')); await fireEvent.click(veil); expect(app.settings).toBe(true);
+  await fireEvent.pointerDown(veil); await fireEvent.click(veil); expect(app.settings).toBe(false);
+});
+it('about is in General, with the version, the coffee link and the fine print', async () => {
+  app.openSettings('General'); const r = render(Settings); await waitFor(() => r.getByText(/Version 1\.2\.3/));
+  await fireEvent.click(r.getByText('Buy Me a Coffee')); expect(sent('open_link')[0][1]).toEqual({ which: 'coffee' });
+  expect(r.queryByText(/registered trademarks/)).toBeNull(); await fireEvent.click(r.getByText('Read it all')); r.getByText(/registered trademarks/);
+  await app.closeSettings();
+});
+it('changing one default leaves the other choices on Create alone', async () => {
+  app.freshPicture(); app.create.options.size = '4K'; app.create.guardrails = ['mine'];
+  await app.saveSettings((s) => ({ defaults: { ...s.defaults, shape: '1:1' } }));
+  expect(app.create.options.shape).toBe('1:1'); expect(app.create.options.size).toBe('4K'); expect(app.create.guardrails).toEqual(['mine']);
+  await app.saveSettings(() => ({ default_guardrails: ['new rule'] })); expect(app.create.guardrails).toEqual(['new rule']);
+});
+it('settings opens over New job and keeps what was chosen there', async () => {
+  app.newJob = true; const r = render(NewJob);
+  await fireEvent.click(r.getByText('Batch, half price'));
+  app.menu('settings'); await wait(5); expect(app.newJob).toBe(true);
+  await fireEvent.keyDown(window, { key: 'Escape' }); expect(app.newJob).toBe(true);
+  await app.closeSettings(); await fireEvent.keyDown(window, { key: 'Escape' }); expect(app.newJob).toBe(false);
+});
+it('a refused key is still reported after settings closes', async () => {
+  hook.save_key = async () => { await wait(20); throw { code: 'bad_key', message: 'Google did not accept this key.' }; };
+  const r = render(KeyForm); await fireEvent.input(r.container.querySelector('input')!, { target: { value: 'x' } });
+  await fireEvent.submit(r.container.querySelector('form')!); r.unmount(); await wait(40);
+  expect(app.message).toBeTruthy();
 });

@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
+	import { app } from '$lib/app/state.svelte';
 	import { ms } from './motion';
 
 	let {
@@ -32,6 +33,11 @@
 		open = false;
 		toggle?.focus({ preventScroll: true });
 	};
+
+	/* It would stay above Settings, which can open from the keyboard. */
+	$effect(() => {
+		if (app.settings) open = false;
+	});
 
 	/** Opens above everything, next to its button, on the side that has room. */
 	function place(node: HTMLElement) {

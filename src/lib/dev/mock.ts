@@ -194,7 +194,8 @@ export function createMock(scene = new URLSearchParams(location.search).get('tes
 		save_key: ({ confirm }) => { ask(confirm); key = true; }, delete_key: ({ confirm }) => { ask(confirm); key = false; }, test_key: () => true,
 		connect_preview: ({ id: i }) => ({ path: '~/.codex/config.toml', change: `[mcp_servers.nanastudio]\ncommand = "/Applications/Nana Studio.app/Contents/MacOS/nanobanana-studio"\nargs = ["mcp", "--agent", "${i}"]`, restart_needed: true, note: '' }),
 		connect_agent: ({ id: i }) => { conn[i] = true; }, disconnect_agent: ({ id: i }) => { conn[i] = false; },
-		check_batch() {}, cancel_batch: ({ batch_id }) => { batches.find((b) => b.id === batch_id)!.stopping = true; }, send_batch_now() {}, show_in_finder() {}, save_copy() {}, copy_image() {}, open_link() {}
+		check_batch() {}, cancel_batch: ({ batch_id }) => { batches.find((b) => b.id === batch_id)!.stopping = true; }, send_batch_now() {}, show_in_finder() {}, copy_image() {}, show_saved() {}, drag_out() {},
+		export_pictures: ({ version_ids, name, folder }) => version_ids.map((_: string, i: number) => `${folder ?? '~/Downloads'}/${name}${version_ids.length > 1 ? ` ${i + 1}` : ''}.jpg`), open_link() {}
 	};
 	function ask(confirm: boolean) {
 		if (key && !confirm && batches.length) throw { code: 'batch_running', message: '6 pictures are at Google. They can only be collected with the key that sent them.' };

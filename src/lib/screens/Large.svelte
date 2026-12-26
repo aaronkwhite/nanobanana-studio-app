@@ -11,17 +11,18 @@
 	import Send from 'lucide-svelte/icons/send';
 	import Note from 'lucide-svelte/icons/message-square';
 	import ImagePlus from 'lucide-svelte/icons/image-plus';
-	import Dots from 'lucide-svelte/icons/ellipsis';
+	import Folder from 'lucide-svelte/icons/folder-open';
 	import Hand from 'lucide-svelte/icons/hand';
 	import { app } from '$lib/app/state.svelte';
-	import { call, fileUrl, pickSave } from '$lib/app/backend';
-	import { canDecide, isHeld, isStuck, needsYou, about, clock, currentOf, price, reason, repeatCost, usd } from '$lib/app/format';
+	import { call, fileUrl } from '$lib/app/backend';
+	import { canDecide, isHeld, isStuck, needsYou, about, clock, currentOf, price, ratio, repeatCost, usd } from '$lib/app/format';
 	import { morph, ms } from '$lib/ui/motion';
-	import Pop from '$lib/ui/Pop.svelte';
+	import { picture } from '$lib/ui/picture';
 	import Seg from '$lib/ui/Seg.svelte';
 	import Hex from '$lib/ui/Hex.svelte';
 	import Thumb from '$lib/ui/Thumb.svelte';
 	import Thread from './Thread.svelte';
+	import PictureTools from './PictureTools.svelte';
 	import type { Card, HistoryEvent, Request, Version, When } from '$lib/types/engine';
 
 	const card = $derived(app.card(app.open));
@@ -151,6 +152,46 @@
 			tick().then(() => (place()?.closest('button') ?? document.querySelector<HTMLElement>('[data-lane=needs_you]'))?.focus({ preventScroll: true }));
 		});
 	}
+	/** Up to its full size, and at least twice as large as it fits. The point under the mouse stays where it is. */
+	async function toggleZoom(e?: MouseEvent) {
+		const area = dialog?.querySelector<HTMLElement>('.area');
+		const img = area?.querySelector<HTMLElement>('[data-large]');
+		if (!area || !img) return;
+		const a = area.getBoundingClientRect();
+		const was = img.getBoundingClientRect();
+		const x = e?.clientX ?? a.left + a.width / 2;
+		const y = e?.clientY ?? a.top + a.height / 2;
+		zoom = !zoom;
+		await tick();
+		if (!zoom) return;
+		const is = img.getBoundingClientRect();
+		area.scrollLeft += is.left + ((x - was.left) / was.width) * is.width - x;
+		area.scrollTop += is.top + ((y - was.top) / was.height) * is.height - y;
+	}
+	let pressed: EventTarget | null = null;
+	let moved = false;
+	/** Zoomed in, holding the picture moves it around. */
+	function press(e: PointerEvent) {
+		pressed = e.target;
+		moved = false;
+		const area = (e.target as HTMLElement).closest?.('.area');
+		if (!zoom || e.button || !area || !(e.target as HTMLElement).matches('[data-large]')) return;
+		const from = { x: e.clientX + area.scrollLeft, y: e.clientY + area.scrollTop };
+		const stop = new AbortController();
+		addEventListener('pointermove', (m) => {
+			if (!moved && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return;
+			moved = true;
+			area.scrollTo(from.x - m.clientX, from.y - m.clientY);
+		}, { signal: stop.signal });
+		for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => stop.abort(), { signal: stop.signal });
+	}
+	/** On the picture: zoom in or out. Beside it: close. The second half of a double click does nothing. */
+	function click(e: MouseEvent) {
+		const on = e.target as HTMLElement;
+		if (on !== pressed || moved || e.detail > 1) return;
+		if (on.matches('[data-large]')) toggleZoom(e);
+		else if (!mode && on.matches('.area:not(.words), .do, .film, .gap')) close();
+	}
 	function move(by: number) {
 		const next = list[at + by];
 		if (next) show(next.id, by);
@@ -256,23 +297,9 @@
 		dialog!.querySelector<HTMLTextAreaElement>('.do textarea')?.focus();
 	}
 	const edit = () => card && (create ? app.editPrompt(card) : start('prompt'));
-	async function saveCopy() {
-		if (!card || !v?.path) return;
-		const dest = await pickSave(`${card.name}.${v.path.split('.').pop()}`);
-		if (dest && (await app.run('save_copy', { version_id: v.id, dest })) !== undefined) app.say('Copy saved');
-	}
-	async function copy() {
-		if (!v) return;
-		try {
-			await call('copy_image', { version_id: v.id });
-			app.say('Picture copied');
-		} catch (e) {
-			app.say(reason(e));
-		}
-	}
 
 	function keys(e: KeyboardEvent) {
-		if ((!card && !request) || closing) return;
+		if ((!card && !request) || closing || app.exporting || app.settings) return;
 		const typing = (e.target as HTMLElement).matches('textarea, input, select');
 		const k = e.key.toLowerCase();
 		if (e.type === 'keyup') {
@@ -292,7 +319,6 @@
 			return;
 		}
 		if (e.metaKey && k === 'enter' && mode) return void send();
-		if (e.metaKey && k === 'c' && !typing && !getSelection()?.toString()) return void copy();
 		if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
 		const pan = zoom && { arrowright: [1, 0], arrowleft: [-1, 0], arrowdown: [0, 1], arrowup: [0, -1] }[k];
 		if (pan) {
@@ -308,7 +334,7 @@
 			else if (k === 'r') decide(false);
 			else if (k === 'f') (e.preventDefault(), v && !making && !(create && parked) && start('change'));
 			else if (k === 'n') (e.preventDefault(), card && start('note'));
-			else if (k === 'z' && card) zoom = !zoom;
+			else if (k === 'z' && card) toggleZoom();
 			else if (k === 'v') comparing = true;
 		}
 	}
@@ -322,12 +348,14 @@
 {/snippet}
 
 {#if (card && job) || request}
-	<div class="lb" class:wide={!details} role="dialog" aria-modal="true" aria-label={card?.name ?? request?.title} data-home="h1" bind:this={dialog}>
-		<div class="view" data-theme="dark">
+	<div class="lb" class:wide={!details} role="dialog" aria-modal="true" aria-label={card?.name ?? request?.title} data-home="h1" bind:this={dialog} inert={!!app.exporting || app.settings}>
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Z and Escape do the same) -->
+		<div class="view" data-theme="dark" onpointerdown={press} onclick={click}>
 			<div class="top" data-tauri-drag-region>
 				<button class="b ic" aria-label="Close" title="Close" onclick={close}><X size={16} strokeWidth={1.75} /></button>
 				<span class="sp" data-tauri-drag-region></span>
-				{#if card}<button class="b" onclick={() => (zoom = !zoom)}>{zoom ? 'Fit' : '100%'}</button>{/if}
+				{#if card && v}<PictureTools {card} {v} />{/if}
+				{#if card}<button class="b" disabled={!v} onclick={() => toggleZoom()}>{zoom ? 'Fit' : 'Zoom in'}</button>{/if}
 				<button class="b" onclick={() => (details = !details)}>{details ? 'Hide details' : 'Show details'}</button>
 			</div>
 			{#if request}
@@ -342,17 +370,21 @@
 					</div>
 				</div>
 			{:else if card}
-				<div class="area" class:zoom>
+				<div class="area frame" class:zoom>
 					{#if v}
 						{@const now = comparing && before ? before : v}
+						{@const wide = now.width && now.height ? now.width / now.height : ratio(now.options.shape)}
 						{#key now.id}
 							<img
 								data-large
 								src={fileUrl(now.path)}
+								style:--ratio={wide}
+								style:--full="{now.width ?? 0}px"
 								style:background-image={zoom ? undefined : `url("${fileUrl(now.thumb)}")`}
 								alt={now.ask}
 								onload={() => (loaded = now.id)}
 								onerror={() => (broken = now.id)}
+								use:picture={{ card, v: now, held: zoom }}
 								in:fly={{ x: dir * 24, duration: dir ? ms(160) : 0, easing: cubicOut }}
 							/>
 						{/key}
@@ -398,14 +430,7 @@
 							<i></i>
 							<button class="b q" aria-label="Note" title="Add a note (N)" onclick={() => start('note')}><Note size={16} strokeWidth={1.75} /><span class="t1">Note <kbd>N</kbd></span></button>
 							<button class="b q" aria-label="Use as reference" title="Use as reference" disabled={!v} onclick={() => v && app.useAsReference(v.id)}><ImagePlus size={16} strokeWidth={1.75} /><span class="t1">Use as reference</span></button>
-							<Pop label="More" up end width={190} button="b q ic">
-								{#snippet trigger()}<Dots size={16} strokeWidth={1.75} />{/snippet}
-								{#snippet children(shut)}
-									<button class="op" disabled={!v} onclick={() => (shut(), app.run('show_in_finder', { version_id: v!.id }))}>Show in Finder</button>
-									<button class="op" disabled={!v} onclick={() => (shut(), saveCopy())}>Save a copy</button>
-									<button class="op" disabled={!v} onclick={() => (shut(), copy())}>Copy picture</button>
-								{/snippet}
-							</Pop>
+							<button class="b q ic" aria-label="Show in Finder" title="Show in Finder" disabled={!v} onclick={() => app.run('show_in_finder', { version_id: v!.id })}><Folder size={16} strokeWidth={1.75} /></button>
 						</div>
 					{/if}
 				</div>
@@ -560,22 +585,31 @@
 		place-items: center;
 	}
 	.area img {
+		--fit: min(100cqw, 100cqh * var(--ratio));
 		position: absolute;
 		inset: 0;
-		width: 100%;
-		height: 100%;
+		margin: auto;
+		width: var(--fit);
+		aspect-ratio: var(--ratio);
 		object-fit: contain;
 		background: center/contain no-repeat;
+		cursor: zoom-in;
+	}
+	.frame {
+		container-type: size;
 	}
 	.area.zoom {
 		overflow: auto;
-		display: block;
+		grid-template: minmax(100%, max-content) / minmax(100%, max-content);
 	}
 	.area.zoom img {
 		position: static;
-		width: auto;
-		height: auto;
+		width: max(var(--full), 2 * var(--fit));
 		max-width: none;
+		cursor: zoom-out;
+	}
+	.area.zoom img:active {
+		cursor: grabbing;
 	}
 	.tag {
 		position: absolute;

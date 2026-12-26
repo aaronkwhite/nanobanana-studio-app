@@ -12,6 +12,8 @@
 	import Settings from '$lib/screens/Settings.svelte';
 	import Large from '$lib/screens/Large.svelte';
 	import NewJob from '$lib/screens/NewJob.svelte';
+	import Export from '$lib/screens/Export.svelte';
+	import PictureMenu from '$lib/screens/PictureMenu.svelte';
 	import Message from '$lib/screens/Message.svelte';
 
 	onMount(() => {
@@ -36,19 +38,21 @@
 <svelte:window onkeydown={keys} />
 
 {#if app.snap}
-	<div class="win" class:native={inApp} inert={!!app.open || app.newJob}>
+	<div class="win" inert={!!app.open || app.newJob || app.settings || !!app.exporting}>
 		<TopBar />
 		{#key app.screen}
 			<main data-home="[data-prompt], h1" in:fade={{ duration: ms(120) }}>
 				{#if app.screen === 'create'}<Create />
 				{:else if app.screen === 'board'}<Board />
-				{:else if app.screen === 'workflows'}<Workflows />
-				{:else}<Settings />{/if}
+				{:else}<Workflows />{/if}
 			</main>
 		{/key}
 	</div>
 	{#if app.open}<Large />{/if}
 	{#if app.newJob}<NewJob />{/if}
+	{#if app.exporting}<Export />{/if}
+	{#if app.settings}<Settings />{/if}
+	{#if app.menuFor}{#key app.menuFor}<PictureMenu {...app.menuFor} />{/key}{/if}
 	{#if app.dragging}
 		<div class="drop" transition:fade={{ duration: ms(120) }}><p class="glass float">Drop to use as reference</p></div>
 	{/if}
@@ -66,13 +70,10 @@
 <style>
 	.win {
 		height: 100vh;
+		overflow: clip;
 		display: flex;
 		flex-direction: column;
 		background: var(--bg);
-	}
-	/* In the app the bar at the top shows the Mac's own see-through material. */
-	.win.native {
-		background: transparent;
 	}
 	main {
 		flex: 1;
@@ -80,7 +81,6 @@
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		background: var(--bg);
 	}
 	.drop {
 		position: fixed;

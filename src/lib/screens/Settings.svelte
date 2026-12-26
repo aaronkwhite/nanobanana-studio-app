@@ -1,7 +1,13 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { fade, fly } from 'svelte/transition';
+	import { cubicOut } from 'svelte/easing';
+	import X from 'lucide-svelte/icons/x';
 	import { app, type SettingsPage } from '$lib/app/state.svelte';
-	import { call, pickFolder } from '$lib/app/backend';
+	import { appVersion, call, pickFolder } from '$lib/app/backend';
 	import { amount, clock, code, reason, usd } from '$lib/app/format';
+	import { ms } from '$lib/ui/motion';
+	import Mark from '$lib/ui/Mark.svelte';
 	import Seg from '$lib/ui/Seg.svelte';
 	import Switch from '$lib/ui/Switch.svelte';
 	import KeyForm from './KeyForm.svelte';
@@ -30,6 +36,25 @@
 	let removing = $state('');
 	let preview = $state<(ConnectPreview & { id: string }) | null>(null);
 	let busy = $state('');
+	let version = $state('');
+	let fine = $state(false);
+	let box: HTMLElement;
+	/** Where the press began, so choosing text and letting go outside does not close it. */
+	let pressed: EventTarget | null = null;
+
+	onMount(() => {
+		box.focus({ preventScroll: true });
+		appVersion().then((v) => (version = v));
+	});
+	function keys(e: KeyboardEvent) {
+		if (e.isComposing) return;
+		if (e.key === 'Escape') return void app.closeSettings();
+		if (e.key !== 'Tab') return;
+		const all = [...box.querySelectorAll<HTMLElement>('button:not(:disabled), input, textarea, select')];
+		const i = all.indexOf(document.activeElement as HTMLElement);
+		e.preventDefault();
+		all[e.shiftKey ? (i > 0 ? i : all.length) - 1 : (i + 1) % all.length]?.focus();
+	}
 
 	const set = (c: Partial<Settings> | ((s: Settings) => Partial<Settings>)) => app.saveSettings(typeof c === 'function' ? c : () => c);
 	const money = (k: keyof Settings['limits']) => async (e: Event) => {
@@ -80,11 +105,26 @@
 	<div class="row"><span><b>{title}</b>{#if note}<br /><span class="m">{note}</span>{/if}</span>{@render control()}</div>
 {/snippet}
 
-<div class="set">
+<svelte:window onkeydown={keys} />
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Escape does the same) -->
+<div
+	class="veil"
+	transition:fade={{ duration: ms(160) }}
+	onpointerdown={(e) => (pressed = e.target)}
+	onclick={(e) => e.target === e.currentTarget && pressed === e.currentTarget && app.closeSettings()}
+>
+<div class="sheet glass float" role="dialog" aria-modal="true" aria-labelledby="settings" tabindex="-1" data-home="h1" bind:this={box} in:fly={{ y: 10, duration: ms(200), easing: cubicOut }}>
 <div class="list" role="group" aria-label="Settings pages">
-	<h1>Settings</h1>
+	<h1 id="settings">Settings</h1>
 	{#each PAGES as p (p)}<button class="pick" aria-pressed={app.page === p} onclick={() => (app.page = p)}>{p}</button>{/each}
 </div>
+<div class="side">
+<div class="head">
+	<h2 class="big">{app.page}</h2>
+	<button class="b q ic" aria-label="Close settings" title="Close" onclick={() => app.closeSettings()}><X size={18} strokeWidth={1.75} /></button>
+</div>
+{#key app.page}
 <div class="scroll">
 	<div class="page">
 		{#if app.page === 'General'}
@@ -109,6 +149,21 @@
 				{@render row('When', 'Batch costs half and can take a day', when)}
 				{#snippet rules()}<textarea class="rules" rows="3" aria-label="Guardrails" placeholder="No text" value={s.default_guardrails.join('\n')} onchange={(e) => set({ default_guardrails: e.currentTarget.value.split('\n').map((x) => x.trim()).filter(Boolean) })}></textarea>{/snippet}
 				{@render row('Guardrails', 'One on each line. Added to every prompt. Google may not always follow them.', rules)}
+			</section>
+			<section>
+				<h2 class="big">About</h2>
+				<div class="row"><Mark size={36} /><span class="grow"><b>Nana Studio</b><br /><span class="m">Version {version}, made by Aaron K. White</span></span></div>
+				{#snippet coffee()}<button class="b" onclick={() => app.run('open_link', { which: 'coffee' })}>Buy Me a Coffee</button>{/snippet}
+				{@render row('Support the project', 'Enjoying Nana Studio? Buy me a coffee.', coffee)}
+				{#snippet more()}<button class="b" aria-expanded={fine} onclick={() => (fine = !fine)}>{fine ? 'Show less' : 'Read it all'}</button>{/snippet}
+				{@render row('The fine print', 'Nana Studio is independent and not connected with Google. What you make is subject to Google’s usage policies.', more)}
+				{#if fine}
+					<div class="fine m copy">
+						<p>Nana Studio is an independent product created by Aaron K. White. It is not affiliated with, endorsed by, sponsored by, or in any way officially connected with Google LLC, Alphabet Inc., or any of their subsidiaries or affiliates.</p>
+						<p>Google, Gemini, and Google AI Studio are trademarks or registered trademarks of Google LLC. This application uses the Google Gemini API under Google’s standard API Terms of Service. All generated content is subject to Google’s usage policies.</p>
+						<p>Image generation results are produced by Google’s Gemini model. The developer of this application makes no guarantees regarding output quality, availability, or content safety. Users are responsible for their use of generated content and compliance with applicable laws.</p>
+					</div>
+				{/if}
 			</section>
 		{:else if app.page === 'Google'}
 			<section>
@@ -205,18 +260,50 @@
 		{/if}
 	</div>
 </div>
+{/key}
+</div>
+</div>
 </div>
 
 <style>
-	.set {
-		flex: 1;
-		min-height: 0;
+	.veil {
+		position: fixed;
+		inset: 0;
+		z-index: 50;
+		background: rgb(0 0 0 / 0.28);
 		display: grid;
-		grid-template-columns: 200px minmax(0, 1fr);
+		place-items: center;
+		padding: 20px;
+	}
+	.sheet {
+		width: 820px;
+		max-width: 100%;
+		height: min(640px, calc(100vh - 40px));
+		display: grid;
+		grid-template-columns: 176px minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
+		overflow: hidden;
+		background: var(--glass-strong);
+		border-radius: 16px;
+		outline: none;
+	}
+	.side {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+	}
+	.head {
+		flex: none;
+		height: 52px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 12px 0 28px;
+		border-bottom: 1px solid var(--glass-edge);
 	}
 	.list {
-		padding: 16px 8px;
-		border-right: 1px solid var(--line);
+		padding: 20px 10px;
+		border-right: 1px solid var(--glass-edge);
 		overflow: auto;
 	}
 	.list h1 {
@@ -229,10 +316,9 @@
 		flex: 1;
 		min-height: 0;
 		overflow: auto;
-		padding: 20px 28px 32px;
+		padding: 18px 28px 28px;
 	}
 	.page {
-		max-width: 760px;
 		display: grid;
 		gap: 30px;
 	}
@@ -244,10 +330,11 @@
 		align-items: center;
 		gap: 16px;
 		padding: 10px 0;
-		border-bottom: 1px solid var(--line);
+		border-bottom: 1px solid var(--glass-edge);
 		min-height: 52px;
 	}
-	.row > span:first-child {
+	.row > span:first-child,
+	.grow {
 		flex: 1;
 		min-width: 0;
 		overflow-wrap: anywhere;
@@ -264,6 +351,11 @@
 	.money {
 		width: 88px;
 		text-align: right;
+	}
+	.fine {
+		display: grid;
+		gap: 10px;
+		padding-top: 12px;
 	}
 	.acts {
 		display: flex;

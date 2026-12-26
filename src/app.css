@@ -23,6 +23,7 @@
 	--glass-edge: rgb(0 0 0 / 0.12);
 	--glass-light: rgb(255 255 255 / 0.75);
 	--ambient: 0.14;
+	--cap: #ffffff;
 	/* Dark notes over a picture, the same in both looks */
 	--note: rgb(34 34 34 / 0.86);
 	--shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 14px 36px rgb(0 0 0 / 0.16);
@@ -51,6 +52,7 @@
 	--glass-edge: rgb(255 255 255 / 0.14);
 	--glass-light: rgb(255 255 255 / 0.1);
 	--ambient: 0.55;
+	--cap: #5e5e5e;
 	--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px rgb(0 0 0 / 0.5);
 }
 @media (prefers-color-scheme: dark) {
@@ -75,6 +77,7 @@
 		--glass-edge: rgb(255 255 255 / 0.14);
 		--glass-light: rgb(255 255 255 / 0.1);
 		--ambient: 0.55;
+		--cap: #5e5e5e;
 		--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px rgb(0 0 0 / 0.5);
 	}
 }
@@ -180,7 +183,8 @@ svg {
 	outline: 2px solid var(--ring);
 	outline-offset: 2px;
 }
-[tabindex='-1']:focus-visible {
+[tabindex='-1']:focus-visible,
+:root:not([data-keys]) :focus-visible:not(input, textarea, select) {
 	outline: none;
 }
 [hidden] {
